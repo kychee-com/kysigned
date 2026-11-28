@@ -192,9 +192,11 @@ The full surface is also machine-readable as OpenAPI 3.1 at `/openapi.json`.
    synchronously on Lambda, whose event payload is capped at 6 MiB; base64-in-JSON plus the gateway's own
    wrapping inflates a raw PDF by ~16/9, so ~3 MB is the safe ceiling; larger bodies fail at the gateway).
    To send a larger document, pass `pdf_url` instead of `pdf_base64` (the bytes are fetched server-side,
-   bypassing the request-body limit). Separately, oversize envelopes are rejected up front with the size
-   math: the completed bundle re-attaches each signer's PDF, so large documents × many signers can exceed
-   the 15 MiB bundle limit even when each upload fits.
+   bypassing the request-body limit), or upload it encrypted with `POST /v1/uploads` and name it as
+   `pdf_upload` (see `completion_delivery` below). Separately, oversize envelopes are rejected up front
+   with the size math: each signer's PDF must fit an email, so the largest document is 15,703,640 bytes
+   (`rate_size_document`); the completed record re-attaches each signer's PDF and may reach 50 MiB
+   (`rate_size_bundle`). A record over the 15 MiB email ceiling is delivered by a private download link.
 
 3. Track: `GET /v1/envelope/:id` until every signer is `signed`.
 4. Optional: `POST /v1/envelope/:id/remind` to nudge pending signers; `POST /v1/envelope/:id/void` to
