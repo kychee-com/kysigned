@@ -3,7 +3,7 @@
   "info": {
     "title": "kysigned API",
     "description": "Self-verifying e-signatures: create an envelope from a PDF plus signers; each human signer signs by forwarding one email (their provider DKIM-signs it); every party receives an offline-verifiable evidence bundle. This document describes the public /v1 surface of a kysigned instance. Machine-readable errors: every error response is `{ \"error\": string, \"code\": string }` where `code` is a stable taxonomy value (`auth_*`, `csrf_*`, `payment_*`, `validation_*`, `state_*`, `not_found`, `rate_size_*`, `idempotency_*`, `internal_*`). Completion webhooks: pass `callback_url` at create; deliveries are signed with `X-Kysigned-Signature: t=<unix>,v1=<hex hmac-sha256(callback_secret, \"<t>.<rawBody>\")>`. Verify by recomputing the HMAC over `t + \".\" + rawBody` with the `callback_secret` returned once in the create response, comparing constant-time, and rejecting timestamps outside your tolerance window.",
-    "version": "0.78.0",
+    "version": "0.80.0",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -115,6 +115,29 @@
           "auto_close": {
             "type": "boolean",
             "description": "false = manual seal (POST /v1/envelope/{id}/seal) after all signers sign"
+          },
+          "pdf_upload": {
+            "type": "object",
+            "required": [
+              "upload_id",
+              "key",
+              "iv"
+            ],
+            "description": "A document over 3 MB, uploaded encrypted (AES-256-GCM, ciphertext followed by the 16-byte tag) through `POST /v1/uploads`. Give the upload id and the base64 key (32 bytes) and iv (12 bytes) you encrypted it with. Used once, by the same creator, within 24 hours; after that 410 `state_upload_expired`. Provide exactly one of pdf_base64, pdf_url or pdf_upload.",
+            "properties": {
+              "upload_id": {
+                "type": "string",
+                "description": "From `POST /v1/uploads`."
+              },
+              "key": {
+                "type": "string",
+                "description": "The AES-256-GCM key, base64 (32 bytes)."
+              },
+              "iv": {
+                "type": "string",
+                "description": "The AES-GCM iv, base64 (12 bytes)."
+              }
+            }
           }
         }
       },
@@ -204,6 +227,9 @@
           },
           "signer_warnings": {
             "$ref": "#/components/schemas/SignerWarnings"
+          },
+          "completion_delivery": {
+            "$ref": "#/components/schemas/CompletionDelivery"
           }
         }
       },
@@ -342,6 +368,14 @@
             }
           }
         }
+      },
+      "CompletionDelivery": {
+        "type": "string",
+        "enum": [
+          "attachment",
+          "download_link"
+        ],
+        "description": "How the finished signing record will be delivered (F-3.5): `attachment` when its estimated size is within the 15 MiB email ceiling, else `download_link` (each party gets their own link, confirms their email address to download, and the record is deleted 30 days after completion)."
       }
     },
     "responses": {
@@ -453,8 +487,25 @@
           "409": {
             "$ref": "#/components/responses/Error"
           },
+          "410": {
+            "description": "`state_upload_expired`: the named pdf_upload is older than 24 hours or was already used. Upload the document again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "413": {
-            "$ref": "#/components/responses/Error"
+            "description": "Over a size ceiling (F-3.5): `rate_size_document` when a signer's PDF would pass the 15 MiB email ceiling (the largest document is 15,703,640 bytes), `rate_size_bundle` when the estimated record passes the 50 MiB record ceiling. The body names document_bytes, signer_count, estimated_bundle_bytes, ceiling_bytes and limit (document | record).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -535,7 +586,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/X402CreateEnvelopeRequest"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/X402CreateEnvelopeRequest"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pdf_upload_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Preflight only: the size in bytes of a document you will send as pdf_upload, so the preflight can size it without the document (the web editor uploads only at the commit)."
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -560,6 +625,15 @@
                     },
                     "signer_warnings": {
                       "$ref": "#/components/schemas/SignerWarnings"
+                    },
+                    "completion_delivery": {
+                      "type": "string",
+                      "enum": [
+                        "attachment",
+                        "download_link",
+                        "unknown"
+                      ],
+                      "description": "As on the create (F-3.5). For a pdf_url document the preflight asks the host for the size only (HEAD or a one-byte ranged GET, never the document, limited for callers without a session); `unknown` when the host reports no size or the limit is spent."
                     }
                   }
                 }
@@ -568,6 +642,16 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "description": "Over a size ceiling (F-3.5): `rate_size_document` when a signer's PDF would pass the 15 MiB email ceiling (the largest document is 15,703,640 bytes), `rate_size_bundle` when the estimated record passes the 50 MiB record ceiling. The body names document_bytes, signer_count, estimated_bundle_bytes, ceiling_bytes and limit (document | record).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -930,7 +1014,33 @@
         ],
         "responses": {
           "200": {
-            "description": "PDF"
+            "description": "The PDF; or, for a document over 3 MB, JSON with a signed URL + key (decrypt it yourself).",
+            "content": {
+              "application/pdf": {},
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A document over 3 MB is stored encrypted, and a routed response cannot carry it: the answer is a 60-second signed URL for the ciphertext plus the key and iv to decrypt it (AES-256-GCM, tag at the end).",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "iv": {
+                      "type": "string"
+                    },
+                    "size_bytes": {
+                      "type": "integer"
+                    },
+                    "filename": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/Error"
@@ -1086,7 +1196,33 @@
         ],
         "responses": {
           "200": {
-            "description": "PDF"
+            "description": "This signer's PDF; or, for a document over 3 MB, JSON with a signed URL + key.",
+            "content": {
+              "application/pdf": {},
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A document over 3 MB is stored encrypted, and a routed response cannot carry it: the answer is a 60-second signed URL for the ciphertext plus the key and iv to decrypt it (AES-256-GCM, tag at the end).",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "iv": {
+                      "type": "string"
+                    },
+                    "size_bytes": {
+                      "type": "integer"
+                    },
+                    "filename": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/Error"
@@ -1167,6 +1303,157 @@
           },
           "404": {
             "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/uploads": {
+      "post": {
+        "summary": "Open an encrypted upload of a document over 3 MB (F-3.5a)",
+        "description": "Encrypt the PDF yourself with AES-256-GCM (a fresh 32-byte key and 12-byte iv; the ciphertext is followed by the 16-byte tag), then open the upload with its ciphertext size. PUT each part's exact byte range straight to its signed `url` (no authorization header), then call `POST /v1/uploads/{id}/complete`, then create with `pdf_upload: { upload_id, key, iv }`. kysigned never sees the key until the create. The largest document is 15,703,640 bytes (each signer's PDF must fit an email). Without a key or session this is a guest upload, bounded by a global cap (429 `rate_size_uploads`).",
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "session": []
+          },
+          {}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "size"
+                ],
+                "properties": {
+                  "size": {
+                    "type": "integer",
+                    "description": "The ciphertext size in bytes (document + 16)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The upload and its signed part URLs (8 MiB parts).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "upload_id": {
+                      "type": "string"
+                    },
+                    "parts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "part_number": {
+                            "type": "integer"
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "byte_start": {
+                            "type": "integer"
+                          },
+                          "byte_end": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "description": "`rate_size_document`: over the largest document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_size_uploads`: too many guest uploads waiting right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uploads/{id}/complete": {
+      "post": {
+        "summary": "Complete an encrypted upload after all parts are PUT",
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "session": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "completed"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "description": "`state_upload_incomplete`: not every part arrived.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

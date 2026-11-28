@@ -62,6 +62,11 @@ const PUBLIC_ENDPOINTS = [
   // F-3.9 (#113) — the per-domain heads-up the editor asks for live (public,
   // rate-limited per source; takes only a domain, never an address).
   'GET /v1/signer-domain-check',
+  // #40 (F-3.5a) — the encrypted upload of a document over 3 MB: an API caller
+  // with a key opens it, PUTs the ciphertext to the signed parts, completes it,
+  // then names it as pdf_upload on the create.
+  'POST /v1/uploads',
+  'POST /v1/uploads/:id/complete',
 ];
 
 /**
@@ -92,6 +97,15 @@ const EXCLUDED_ENDPOINTS = [
   // F-43 email-code confirm — the browser types the six digits from the email;
   // same UI-internal ceremony class as the passkey/Google routes above.
   'POST /v1/auth/code',
+  // #40 (F-9.10) — the record page a completion link opens: a person confirms the
+  // address the record was sent to (an emailed code or link) and the browser
+  // decrypts the download. Human-facing, same UI-internal class as the auth
+  // ceremonies above; not an agent action.
+  'GET /v1/record/:token',
+  'POST /v1/record/:token/confirm',
+  'POST /v1/record/:token/confirm-code',
+  'GET /v1/record/:token/download',
+  'POST /v1/record-confirm/:token',
   // Internal inbound-mail webhook (run402 signature-gated).
   'POST /v1/webhooks/inbound',
   // kysigned.com-proprietary billing (the operator's private function); not in the forkable public API:
@@ -245,6 +259,31 @@ describe('API Documentation Alignment', () => {
     assert.deepEqual(check.security, [], 'public');
     const w = okSchema(check, '200')?.properties?.warnings;
     assert.deepEqual([...(w?.items?.enum ?? [])].sort(), ['cannot_receive', 'disposable', 'no_sender_protection']);
+  });
+
+  it('#40 — openapi documents completion_delivery, pdf_upload, pdf_upload_size, the uploads and the large-document answers', { skip: !openapiExists ? 'openapi.json does not exist yet' : undefined }, () => {
+    const spec = JSON.parse(readFileSync(OPENAPI, 'utf-8')) as any;
+    assert.equal(spec.info.version, '0.80.0');
+    const resolve = (s: any) => (s?.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
+    const okSchema = (op: any, code: string) => resolve(op?.responses?.[code]?.content?.['application/json']?.schema);
+    const cd = (p: any) => [...(resolve(p)?.enum ?? [])].sort();
+    assert.deepEqual(cd(spec.components.schemas.CreateEnvelopeResponse.properties.completion_delivery), ['attachment', 'download_link']);
+    assert.deepEqual(cd(okSchema(spec.paths['/v1/envelope/preflight'].post, '200')?.properties?.completion_delivery), ['attachment', 'download_link', 'unknown']);
+    const req = spec.components.schemas.CreateEnvelopeRequest.properties;
+    assert.ok(req.pdf_upload?.properties?.upload_id && req.pdf_upload?.properties?.key && req.pdf_upload?.properties?.iv, 'pdf_upload { upload_id, key, iv }');
+    assert.match(JSON.stringify(spec.paths['/v1/envelope/preflight'].post.requestBody), /pdf_upload_size/, 'pdf_upload_size on the preflight');
+    assert.equal(req.pdf_upload_size, undefined, 'pdf_upload_size is the preflight\'s alone, not the create\'s');
+    assert.ok(spec.paths['/v1/uploads']?.post, 'open an upload');
+    assert.ok(spec.paths['/v1/uploads/{id}/complete']?.post, 'complete an upload');
+    const codes = JSON.stringify(spec);
+    for (const c of ['rate_size_document', 'state_upload_expired', 'rate_size_uploads']) assert.ok(codes.includes(c), c);
+    const ownerOk = spec.paths['/v1/envelope/{id}/pdf'].get.responses['200'].content;
+    assert.ok(ownerOk['application/json'], 'the creator\'s download may answer a URL + key for a large document');
+  });
+
+  it('#40 — llms.txt explains large documents: pdf_upload, completion_delivery and the download link', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
+    const t = readFileSync(LLMS_TXT, 'utf-8');
+    for (const w of ['completion_delivery', 'download_link', 'pdf_upload', '/v1/uploads']) assert.match(t, new RegExp(w.replace('/', '\\/')));
   });
 
   it('F-3.9 — llms.txt names signer_warnings and the domain check (F-12.4: one vocabulary)', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {

@@ -69,7 +69,7 @@ server.registerTool(
   'create_envelope',
   {
     description:
-      'Create a new signing envelope. Sends a PDF to one or more signers (max 20); at completion every party receives a sealed evidence-bundle PDF. Provide EXACTLY ONE of pdf_base64 (≤ ~3 MB) or pdf_url (any size, fetched server-side). Consumes a creator credit and emails each signer.',
+      'Create a new signing envelope. Sends a PDF to one or more signers (max 20); at completion every party receives a sealed evidence-bundle PDF. Provide EXACTLY ONE of pdf_base64 (≤ ~3 MB) or pdf_url (fetched server-side; up to 15,703,640 bytes, since each signer receives their PDF by email). The result field completion_delivery says whether the finished record will be emailed as an attachment or sent to each party as a download link (over 15 MiB; the record may reach 50 MiB). Consumes a creator credit and emails each signer.',
     inputSchema: {
       document_name: z.string().describe('Human-readable name for the document'),
       pdf_base64: z
