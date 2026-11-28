@@ -35,6 +35,11 @@ export interface SignerApiCtx {
   pool: DbPool;
   /** Optional PDF fetch override (prod = blob store); defaults to getPdfBlob. */
   getPdf?: (key: string) => Promise<Uint8Array | null>;
+  /**
+   * #40 DD-95 — a signed URL + key for a signer's PDF stored encrypted (a document
+   * over 3 MB); null when not stored that way. Absent: always bytes, as before.
+   */
+  signedDownload?: (key: string, ttlSeconds: number) => Promise<{ url: string; keyB64: string; nonceB64: string; byteCount: number } | null>;
   /** Exact mailbox address the signer should forward the signing email to. */
   signingEmail?: string;
 }
@@ -80,6 +85,8 @@ export interface SignerPdfResult {
   bytes?: Uint8Array;
   contentType?: string;
   body?: { code: string; error: string };
+  /** #40 DD-95 — instead of bytes: a signed URL + key for a large stored copy. */
+  download?: { url: string; key: string; iv: string; size_bytes: number };
 }
 
 export async function handleSignerPdf(
@@ -98,6 +105,14 @@ export async function handleSignerPdf(
   if (envelope.pdf_deleted_at) {
     // F-9.3 ephemeral retention — the durable copy is the bundle in the inbox.
     return { status: 410, body: { error: 'This document is no longer stored on our servers.', code: 'state_document_purged' } };
+  }
+  // #40 DD-95 — a large document's per-signer PDF is stored encrypted: hand the
+  // browser a signed URL + key (a routed response cannot carry it, 6 MiB).
+  if (ctx.signedDownload) {
+    const dl = await ctx.signedDownload(`envelopes/${envelope.document_hash}/signer-${token}.pdf`, 60);
+    if (dl) {
+      return { status: 200, download: { url: dl.url, key: dl.keyB64, iv: dl.nonceB64, size_bytes: dl.byteCount } };
+    }
   }
   const fetchPdf = ctx.getPdf ?? ((k: string) => getPdfBlob(ctx.pool, k));
   // The shared document D is stored ONCE at create under documentBlobKey(H_D) =

@@ -165,6 +165,8 @@ export interface ApiContext {
   allowedCreators?: string[];
   /** F-3.5 — operator override for the bundle-size ceiling (bytes). Default 15 MiB. */
   bundleSizeCeilingBytes?: number;
+  /** #40 DD-95 — above this document size, also store each signer's exact PDF (signer-<token>.pdf). */
+  signerPdfThresholdBytes?: number;
   /** #40 DD-90 — use an editor upload once, as its owner (absent: pdf_upload is refused). */
   consumeUpload?: (
     owner: { kind: 'session'; email: string } | { kind: 'guest' },
@@ -651,6 +653,15 @@ export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeR
         ctx.storePdf!(`envelopes/${documentHash}/cover-${s.signing_token}.pdf`, perSigner[i]!.cover),
       ),
     );
+    // #40 DD-95 — a large document: keep each signer's exact PDF so the review
+    // (served by signed URL, a routed response caps at 6 MiB) shows those bytes.
+    if (ctx.signerPdfThresholdBytes !== undefined && sourceBytes.byteLength > ctx.signerPdfThresholdBytes) {
+      await Promise.all(
+        result.signers.map((s, i) =>
+          ctx.storePdf!(`envelopes/${documentHash}/signer-${s.signing_token}.pdf`, perSigner[i]!.pdf),
+        ),
+      );
+    }
   }
 
   // Send signing request emails — every envelope is parallel: notify all signers.
@@ -1488,6 +1499,11 @@ export interface SignerEditCtx {
   deletePdf?: (key: string) => Promise<void>;
   getPdf?: (key: string) => Promise<Uint8Array | null>;
   /**
+   * #40 DD-95 — for a document larger than this, each signer's exact PDF is also
+   * stored (as signer-<token>.pdf) so the review can show it. Absent: never.
+   */
+  signerPdfThresholdBytes?: number;
+  /**
    * F-3.9 (#113, DD-86) — the bounded signer-domain check. Absent (forks, most
    * tests, a caller over the per-source limit) = no check, no `signer_warnings`.
    */
@@ -1541,6 +1557,11 @@ async function regenerateSignerPdf(
   );
   if (ctx.storePdf) {
     await ctx.storePdf(`envelopes/${envelope.document_hash}/cover-${s.signing_token}.pdf`, cover);
+    // #40 DD-95 — a large document: keep this signer's exact PDF (replacing any
+    // earlier copy on an edit) so the review shows the bytes they were sent.
+    if (ctx.signerPdfThresholdBytes !== undefined && d.byteLength > ctx.signerPdfThresholdBytes) {
+      await ctx.storePdf(`envelopes/${envelope.document_hash}/signer-${s.signing_token}.pdf`, pdf);
+    }
   }
   return { pdf, sentPdfHash };
 }

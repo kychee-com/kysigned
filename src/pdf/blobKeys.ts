@@ -16,6 +16,11 @@
  */
 import { documentBlobKey } from './documentKey.js';
 
+/** #40 DD-95 — a signer's stored canonical PDF P_i (only for a document over 3 MB). */
+export function signerPdfBlobKey(documentHash: string, signingToken: string): string {
+  return `envelopes/${documentHash}/signer-${signingToken}.pdf`;
+}
+
 /** The deterministic object-storage key for a signer's per-signer cover page. */
 export function coverBlobKey(documentHash: string, signingToken: string): string {
   return `envelopes/${documentHash}/cover-${signingToken}.pdf`;

@@ -130,3 +130,37 @@ describe('handleSignerPdf', () => {
     assert.equal(out.getPageCount(), 2, 'document only when no cover is stored');
   });
 });
+
+describe('#40 DD-95 a large document is reviewed by signed URL + key (plan 87.12b)', () => {
+  it('when the signer\'s PDF is stored encrypted, the review returns { url, key, iv, filename } instead of bytes, for THAT signer\'s copy', async () => {
+    const asked: string[] = [];
+    const r = await handleSignerPdf(
+      {
+        pool: fakePool({ signer: SIGNER, env: envelope({ pdf_storage_key: null, document_hash: 'abc' }) }),
+        getPdf: async () => { throw new Error('bytes must not be read for an encrypted copy'); },
+        signedDownload: async (key: string, ttl: number) => { asked.push(`${key}@${ttl}`); return { url: 'https://cdn.test/s', keyB64: 'K', nonceB64: 'N', byteCount: 10_000_000 }; },
+      },
+      'env1', 'tok9',
+    );
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.download, { url: 'https://cdn.test/s', key: 'K', iv: 'N', size_bytes: 10_000_000 });
+    assert.equal(r.bytes, undefined);
+    assert.deepEqual(asked, ['envelopes/abc/signer-tok9.pdf@60']);
+  });
+
+  it('a small document (no stored copy) is served as bytes exactly as before', async () => {
+    const cover = await realPdf(1);
+    const document = await realPdf(2);
+    const r = await handleSignerPdf(
+      {
+        pool: fakePool({ signer: SIGNER, env: envelope({ pdf_storage_key: null, document_hash: 'abc' }) }),
+        getPdf: async (k: string) => (k.includes('/cover-') ? cover : document),
+        signedDownload: async () => null,
+      },
+      'env1', 'tok9',
+    );
+    assert.equal(r.status, 200);
+    assert.ok(r.bytes);
+    assert.equal(r.download, undefined);
+  });
+});

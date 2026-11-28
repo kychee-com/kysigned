@@ -35,10 +35,12 @@ export interface EnvelopeRowForOwnerPdf {
 export interface OwnerPdfDeps {
   getEnvelope: (envelopeId: string) => Promise<EnvelopeRowForOwnerPdf | null>;
   getPdfBlob: (storageKey: string) => Promise<Uint8Array | null>;
+  /** #40 DD-95 — a signed URL + key when the document is stored encrypted; null otherwise. */
+  signedDownload?: (key: string, ttlSeconds: number) => Promise<{ url: string; keyB64: string; nonceB64: string; byteCount: number } | null>;
 }
 
 export type OwnerPdfResult =
-  | { ok: true; bytes: Uint8Array; filename: string }
+  | { ok: true; bytes?: Uint8Array; download?: { url: string; key: string; iv: string; size_bytes: number }; filename: string }
   | { ok: false; status: number; code: string; error: string; context?: Record<string, unknown> };
 
 export async function handleGetEnvelopePdfForOwner(
@@ -70,6 +72,17 @@ export async function handleGetEnvelopePdfForOwner(
   // (GH#25: the store moved to document.pdf, this reader was left stale).
   const storageKey =
     envelope.pdf_storage_key ?? documentBlobKey(envelope.document_hash);
+  // #40 DD-95 — a document over 3 MB is stored encrypted: signed URL + key.
+  if (deps.signedDownload) {
+    const dl = await deps.signedDownload(storageKey, 60);
+    if (dl) {
+      return {
+        ok: true,
+        download: { url: dl.url, key: dl.keyB64, iv: dl.nonceB64, size_bytes: dl.byteCount },
+        filename: `${(envelope.document_name || 'document').replace(/[^a-zA-Z0-9._-]+/g, '_')}.pdf`, // same as the bytes path
+      };
+    }
+  }
   const bytes = await deps.getPdfBlob(storageKey);
   if (!bytes) {
     // F8.12.2 / F8.6 ephemeral retention: blob deleted (voided, expired, or

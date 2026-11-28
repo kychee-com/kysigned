@@ -152,3 +152,24 @@ describe('handleGetEnvelopePdfForOwner — F8.12', () => {
     assert.equal(usedKey, 'custom/key.pdf');
   });
 });
+
+describe('#40 DD-95 the creator downloads a large document by signed URL + key (plan 87.12b)', () => {
+  it('an encrypted document D → { url, key, iv } with the filename, no bytes read', async () => {
+    const r = await handleGetEnvelopePdfForOwner(
+      deps({
+        getPdfBlob: async () => { throw new Error('bytes must not be read'); },
+        signedDownload: async () => ({ url: 'https://cdn.test/d', keyB64: 'K', nonceB64: 'N', byteCount: 10_000_000 }),
+      }),
+      'env-1', 'alice@example.com',
+    );
+    assert.equal(r.ok, true);
+    if (r.ok) {
+      assert.deepEqual(r.download, { url: 'https://cdn.test/d', key: 'K', iv: 'N', size_bytes: 10_000_000 });
+      assert.equal(r.filename, 'acme-approval.pdf');
+    }
+  });
+  it('a small document is bytes as before', async () => {
+    const r = await handleGetEnvelopePdfForOwner(deps({ signedDownload: async () => null }), 'env-1', 'alice@example.com');
+    assert.ok(r.ok && r.bytes);
+  });
+});

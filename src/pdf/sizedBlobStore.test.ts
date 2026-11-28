@@ -114,3 +114,16 @@ describe('#40 DD-89 the blob seam by size (plan 87.4)', () => {
     assert.equal(t.rows.size, 0);
   });
 });
+
+describe('#40 DD-95 a signer\'s stored PDF goes with their cover (plan 87.12b)', () => {
+  it('deleting a cover also deletes that signer\'s stored PDF (every purge path and a signer removal delete covers)', async () => {
+    const t = fakeTable(); const e = fakeEncrypted();
+    const s = createSizedBlobStore({ table: t.table, encrypted: e.store });
+    await s.storePdf('envelopes/hh/cover-tok1.pdf', randomBytes(20_000));
+    await s.storePdf('envelopes/hh/signer-tok1.pdf', randomBytes(10_000_000));
+    await s.storePdf('envelopes/hh/signer-tok2.pdf', randomBytes(10_000_000));
+    await s.deletePdf('envelopes/hh/cover-tok1.pdf');
+    assert.ok(!e.objs.has('envelopes/hh/signer-tok1.pdf'));
+    assert.ok(e.objs.has('envelopes/hh/signer-tok2.pdf'), 'another signer\'s copy is untouched');
+  });
+});

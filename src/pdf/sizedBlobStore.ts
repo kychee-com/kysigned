@@ -56,6 +56,15 @@ export function createSizedBlobStore(deps: {
     async deletePdf(key) {
       await deps.table.delete(key);
       if (enc) await enc.remove(key);
+      // #40 DD-95 — a signer's stored PDF (kept for a document over 3 MB so the
+      // review shows exactly what they were emailed) goes with their cover: every
+      // purge path and a signer removal delete covers, so none can leave it behind.
+      const signerKey = /^(.*)\/cover-([^/]+)\.pdf$/.exec(key);
+      if (signerKey) {
+        const companion = `${signerKey[1]}/signer-${signerKey[2]}.pdf`;
+        await deps.table.delete(companion);
+        if (enc) await enc.remove(companion);
+      }
     },
     async isEncrypted(key) {
       return enc ? enc.has(key) : false;

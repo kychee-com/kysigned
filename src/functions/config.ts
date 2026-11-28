@@ -69,7 +69,7 @@ import {
 } from '../integrations/run402Email.js';
 import { getPdfBlob, storePdfBlob, deletePdfBlob } from '../db/pdfBlobs.js';
 import { createEncryptedStore, type AssetsPort, type EncryptedStore } from '../db/encryptedStore.js';
-import { createSizedBlobStore, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
+import { createSizedBlobStore, SIZED_BLOB_THRESHOLD_BYTES, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
 import { probePdfUrlSize } from '../api/pdfUrlSizeProbe.js';
 import { SIZE_GUARD_DEFAULTS } from '../api/sizeGuard.js';
 import {
@@ -412,6 +412,8 @@ export interface AppDeps {
   expireLinkedRecord?: (envelopeId: string) => Promise<boolean>;
   /** #40 DD-93 — the record page's API; absent without file storage. */
   recordAccess?: RecordAccessCtx;
+  /** #40 DD-95 — above this document size each signer's exact PDF is also stored; absent without file storage. */
+  signerPdfThresholdBytes?: number;
   /** #40 DD-92 — the sweep backstop for linked records. */
   sweepLinkedRecords?: (now: Date) => Promise<number>;
   /** #40 — the storage account deletion uses (documents, and linked records where file storage exists). */
@@ -691,6 +693,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     pool,
     ...(recordCeilingBytes ? { bundleSizeCeilingBytes: recordCeilingBytes } : {}),
     ...(editorUploads ? { consumeUpload: (owner, ref) => consumeUpload(editorUploads, owner, ref) } : {}),
+    ...(encryptedStore ? { signerPdfThresholdBytes: SIZED_BLOB_THRESHOLD_BYTES } : {}), // #40 DD-95
     signerDomainCheck, // F-3.9
     createRun: runtime.createRun,
     emitAppEvent: emitAppEventDep, // F-36
@@ -779,7 +782,12 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     authMethods, // F-43.1 — both-mode delivery iff the platform advertises it
   });
   const adminCtx = (operator: string): AdminContext => ({ pool, operator, internalIdentities });
-  const signerCtx = (): SignerApiCtx => ({ pool, getPdf, signingEmail });
+  const signerCtx = (): SignerApiCtx => ({
+    pool,
+    getPdf,
+    signingEmail,
+    ...(encryptedStore ? { signedDownload: (key: string, ttl: number) => blobStore.signedDownload(key, ttl) } : {}), // #40 DD-95
+  });
 
   // ── cron dep builders ───────────────────────────────────────────────────────
   const timestampProvider = (): TimestampProvider => createOtsProvider({});
@@ -946,6 +954,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
           sweepLinkedRecords: (now: Date) => sweepExpiredRecords(pool, encryptedStore, now),
         }
       : {}),
+    ...(encryptedStore ? { signerPdfThresholdBytes: SIZED_BLOB_THRESHOLD_BYTES } : {}), // #40 DD-95
     ...(encryptedStore
       ? {
           recordAccess: {

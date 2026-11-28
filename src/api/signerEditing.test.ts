@@ -527,3 +527,41 @@ describe('F-3.9 — add-signer / edit-signer carry signer_warnings (AC-312)', ()
     assert.equal(calls.length, 0);
   });
 });
+
+describe('#40 DD-95 a large document keeps each signer\'s exact PDF on add and edit (plan 87.12b)', () => {
+  it('add: the new signer\'s P_i is stored under signer-<token>, byte-identical to the PDF they were emailed', async () => {
+    const alice = signer({ email: 'alice@x.com', name: 'Alice', status: 'pending' });
+    const { pool, rows } = mockDb('active', [alice]);
+    const email = mockEmail();
+    const storage = mockStorage();
+    const ctx = { ...ctxFor(pool, email, storage), signerPdfThresholdBytes: 0 };
+    const res = await handleAddSigner(ctx, 'env-1', CREATOR, { email: 'carol@x.com', name: 'Carol' });
+    assert.equal(res.status, 201);
+    const carol = rows.find((r) => r.email === 'carol@x.com')!;
+    const stored = storage.store.get(`envelopes/${H_D}/signer-${carol.signing_token}.pdf`);
+    assert.ok(stored, 'stored');
+    assert.deepEqual(Buffer.from(stored!), Buffer.from(email.sent[0]!.attachments![0]!.content as Uint8Array));
+  });
+
+  it('edit: the stored copy is replaced by the regenerated PDF they were re-sent', async () => {
+    const alice = signer({ email: 'alice@x.com', name: 'Alice', status: 'pending' });
+    const { pool } = mockDb('active', [alice]);
+    const email = mockEmail();
+    const storage = mockStorage();
+    const ctx = { ...ctxFor(pool, email, storage), signerPdfThresholdBytes: 0 };
+    const res = await handleEditSigner(ctx, 'env-1', CREATOR, 'alice@x.com', { name: 'Alice Renamed' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const stored = storage.store.get(`envelopes/${H_D}/signer-${alice.signing_token}.pdf`);
+    assert.ok(stored);
+    assert.deepEqual(Buffer.from(stored!), Buffer.from(email.sent[email.sent.length - 1]!.attachments![0]!.content as Uint8Array));
+  });
+
+  it('without the threshold (a small document, or no file storage) nothing extra is stored', async () => {
+    const alice = signer({ email: 'alice@x.com', name: 'Alice', status: 'pending' });
+    const { pool, rows } = mockDb('active', [alice]);
+    const storage = mockStorage();
+    await handleAddSigner(ctxFor(pool, mockEmail(), storage), 'env-1', CREATOR, { email: 'carol@x.com', name: 'Carol' });
+    const carol = rows.find((r) => r.email === 'carol@x.com')!;
+    assert.equal(storage.store.has(`envelopes/${H_D}/signer-${carol.signing_token}.pdf`), false);
+  });
+});

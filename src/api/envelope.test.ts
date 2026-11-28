@@ -449,6 +449,38 @@ describe('Envelope API — from spec acceptance criteria', () => {
       });
     });
 
+    // ── #40 DD-95 (plan 87.12b): a large document keeps each signer's exact PDF ──
+    describe('#40 create stores each signer\'s PDF for a large document', () => {
+      it('above the threshold: signer-<token>.pdf for every signer, byte-identical to their signing-request attachment', async () => {
+        const stored = new Map<string, Uint8Array>();
+        const sentMail = createMockEmailProvider();
+        const result = await handleCreateEnvelope(
+          {
+            pool: db.pool, emailProvider: sentMail, baseUrl: 'https://kysigned.com', senderIdentity: '0xSender',
+            storePdf: async (k: string, b: Uint8Array) => { stored.set(k, b); },
+            signerPdfThresholdBytes: 0,
+          },
+          { document_name: 'NDA', pdf_base64: TEST_FIXTURE_PDF_B64, signers: [{ email: 'a@example.com', name: 'A' }, { email: 'b@example.com', name: 'B' }] },
+        );
+        assert.equal(result.status, 201);
+        const signerKeys = [...stored.keys()].filter((k) => /\/signer-[^/]+\.pdf$/.test(k));
+        assert.equal(signerKeys.length, 2);
+        for (const m of sentMail.sent.filter((x) => x.to === 'a@example.com' || x.to === 'b@example.com')) {
+          const att = Buffer.from(m.attachments![0]!.content as Uint8Array);
+          assert.ok(signerKeys.some((k) => Buffer.from(stored.get(k)!).equals(att)), `a stored copy matches ${m.to}'s attachment`);
+        }
+      });
+
+      it('no threshold: nothing extra stored (today\'s behavior)', async () => {
+        const stored = new Map<string, Uint8Array>();
+        await handleCreateEnvelope(
+          { pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: '0xSender', storePdf: async (k: string, b: Uint8Array) => { stored.set(k, b); } },
+          { document_name: 'NDA', pdf_base64: TEST_FIXTURE_PDF_B64, signers: [{ email: 'a@example.com', name: 'A' }] },
+        );
+        assert.ok(![...stored.keys()].some((k) => /\/signer-/.test(k)));
+      });
+    });
+
     // F-017 (system-test Cycle 14): a fetched/decoded blob that is NOT a valid PDF
     // must be a clean, taxonomy-coded 400 — never the uncoded 500 that pdf-lib's
     // PDFDocument.load throws deep in per-signer assembly. NOT an SSRF case.

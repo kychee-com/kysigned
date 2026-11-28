@@ -358,6 +358,7 @@ function signerEditCtx(deps: RequestDeps): SignerEditCtx {
     storePdf: deps.storePdf,
     deletePdf: deps.deletePdf,
     ...(deps.signerDomainCheck ? { signerDomainCheck: deps.signerDomainCheck } : {}), // F-3.9
+    ...(deps.signerPdfThresholdBytes !== undefined ? { signerPdfThresholdBytes: deps.signerPdfThresholdBytes } : {}), // #40 DD-95
   };
 }
 
@@ -842,11 +843,13 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
             };
           },
           getPdfBlob: (key) => deps.getPdf(key), // #40 DD-89: the seam
+          signedDownload: (key, ttl) => deps.blobStore.signedDownload(key, ttl), // #40 DD-95
         },
         params.id!,
         actorEmail,
       );
-      if (result.ok) return pdf(result.bytes);
+      // #40 DD-95: a large document comes back as a signed URL + key (JSON).
+      if (result.ok) return result.download ? json({ ...result.download, filename: result.filename }, 200) : pdf(result.bytes!);
       // The taxonomy `code` (F-30.3) rides along from the handler's result.
       const errBody = { code: result.code, error: result.error };
       return json(result.context ? { ...errBody, ...result.context } : errBody, result.status);
@@ -870,6 +873,7 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
     }
     case 'signerPdf': {
       const r = await handleSignerPdf(deps.signerCtx(), params.id!, params.token!);
+      if (r.status === 200 && r.download) return json(r.download, 200); // #40 DD-95
       if (r.status === 200 && r.bytes) return pdf(r.bytes);
       return json(r.body ?? { error: 'Document not available', code: 'not_found' }, r.status);
     }
