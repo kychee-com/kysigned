@@ -21,6 +21,14 @@
  * the `x-run402-idempotency-key` request header — read directly, no new import.)
  */
 declare module '@run402/functions' {
+  // ── #40 DD-88 file storage (`assets`): the encrypted store's structural subset.
+  export const assets: {
+    createUpload(key: string, opts: { sizeBytes: number; contentType: string; visibility?: 'public' | 'private' }): Promise<{ upload_id: string; status: string; parts?: Array<{ part_number: number; url: string; byte_start: number; byte_end: number }> }>;
+    completeUpload(uploadId: string): Promise<{ status: string }>;
+    getUpload(uploadId: string): Promise<{ status: string }>;
+    sign(key: string, opts?: { ttl_seconds?: number }): Promise<{ signed_url: string }>;
+    delete(key: string): Promise<unknown>;
+  };
   /** Service-role HTTP SQL client (BYPASSRLS). */
   export interface AdminDbClient {
     sql(query: string, params?: unknown[]): Promise<Record<string, unknown>[]>;

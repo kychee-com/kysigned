@@ -23,7 +23,7 @@ let _verifyWebhook: ((headers: Headers, raw: string, secret: string) => { valid:
 /** Build (once) the wired AppDeps from env + the real run402 runtime. */
 export async function getRuntimeDeps(): Promise<AppDeps> {
   if (_appDeps) return _appDeps;
-  const { adminDb, functions, getRoutedPaymentContext, events } = await import('@run402/functions');
+  const { adminDb, functions, getRoutedPaymentContext, events, assets } = await import('@run402/functions');
   const { run402 } = await import('@run402/sdk');
   const env = process.env as Record<string, string | undefined>;
 
@@ -63,6 +63,19 @@ export async function getRuntimeDeps(): Promise<AppDeps> {
 
   _appDeps = buildAppDeps(env, {
     adminDb: adminDb(),
+    // #40 DD-88 — run402 file storage for large documents and linked records;
+    // guarded like `events` below in case an injected copy predates it.
+    ...(assets && typeof assets.createUpload === 'function'
+      ? {
+          assets: {
+            createUpload: (key, opts) => assets.createUpload(key, opts),
+            completeUpload: (id) => assets.completeUpload(id),
+            getUpload: (id) => assets.getUpload(id),
+            sign: (key, opts) => assets.sign(key, opts),
+            delete: (key) => assets.delete(key),
+          },
+        }
+      : {}),
     sdk,
     createRun,
     // F-30.2 — read the gateway-settled payment context. Prefer the platform

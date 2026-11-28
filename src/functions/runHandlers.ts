@@ -46,6 +46,8 @@ export type RunHandler = (payload: Record<string, unknown>) => Promise<Record<st
 /** The subset of `AppDeps` the run handlers consume (AppDeps satisfies it). */
 export interface RunHandlerDeps {
   pool: DbPool;
+  /** #40 DD-88 — removes an encrypted object (key first); absent without file storage. */
+  removeEncrypted?: (key: string) => Promise<void>;
   distributeDeps: () => DistributeBundleDeps;
   inboundEmailCtx: () => InboundEmailCtx;
   reminderSendCtx: () => ReminderSendCtx;
@@ -392,7 +394,7 @@ export function buildRunHandlers(
       // the prune above: housekeeping never breaks document retention.
       let pendingSendsSwept = 0;
       try {
-        pendingSendsSwept = await deleteFinishedPendingSends(deps.pool, new Date());
+        pendingSendsSwept = await deleteFinishedPendingSends(deps.pool, new Date(), deps.removeEncrypted);
       } catch (err) {
         console.error('pending-send sweep failed (retention_sweep continues):', err);
       }

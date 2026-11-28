@@ -53,6 +53,8 @@ export interface SignedDownload {
 export interface EncryptedStore {
   put(key: string, bytes: Uint8Array): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
+  /** Whether a key row exists (database only, no storage call). */
+  has(key: string): Promise<boolean>;
   signedDownload(key: string, ttlSeconds: number): Promise<SignedDownload | null>;
   remove(key: string): Promise<void>;
 }
@@ -124,6 +126,10 @@ export function createEncryptedStore(deps: EncryptedStoreDeps): EncryptedStore {
       decipher.setAuthTag(stored.subarray(stored.byteLength - TAG_BYTES));
       const out = Buffer.concat([decipher.update(stored.subarray(0, stored.byteLength - TAG_BYTES)), decipher.final()]);
       return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    },
+
+    async has(key) {
+      return (await keyRow(key)) !== null;
     },
 
     async signedDownload(key, ttlSeconds) {

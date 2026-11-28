@@ -68,6 +68,8 @@ import {
   type Run402EmailClient,
 } from '../integrations/run402Email.js';
 import { getPdfBlob, storePdfBlob, deletePdfBlob } from '../db/pdfBlobs.js';
+import { createEncryptedStore, type AssetsPort, type EncryptedStore } from '../db/encryptedStore.js';
+import { createSizedBlobStore, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
 import { getSignatureArtifact } from '../db/signatureArtifacts.js';
 import { resolveSenderGate } from '../api/billingGate.js';
 import { DEFAULT_ENVELOPE_COST_USD_MICROS } from '../api/createGate.js';
@@ -92,6 +94,11 @@ export type Run402SdkClient = Run402EmailClient;
 
 /** Everything the function entry hands `buildAppDeps` from the real runtime. */
 export interface Run402Runtime {
+  /**
+   * #40 DD-88 — run402 file storage (`assets` from `@run402/functions`). Absent on a
+   * fork without it: every document then stays in the `pdf_blobs` table.
+   */
+  assets?: AssetsPort;
   /** `adminDb()` from `@run402/functions` (service_role HTTP SQL). */
   adminDb: Run402AdminDb;
   /** A constructed `@run402/sdk` `Run402` client (its `.email` is used). */
@@ -347,6 +354,10 @@ export interface AppDeps {
   getPdf: (key: string) => Promise<Uint8Array | null>;
   storePdf: (key: string, data: Uint8Array) => Promise<void>;
   deletePdf: (key: string) => Promise<void>;
+  /** #40 DD-89 — the size-switching document store behind getPdf/storePdf/deletePdf. */
+  blobStore: SizedBlobStore;
+  /** #40 DD-88 — removes an encrypted object (key first); absent without file storage. */
+  removeEncrypted?: (key: string) => Promise<void>;
   /** Fetch a signer's raw forwarded `.eml` bytes by run402 message id (latin1 string). */
   fetchRawMime: (messageId: string) => Promise<string | null>;
   /** F-29 — create a run402 durable function run (background work, cron-less). */
@@ -525,9 +536,22 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     ...(sessionTtlDays ? { sessionTtlDays } : {}),
   };
 
-  const getPdf = (key: string) => getPdfBlob(pool, key);
-  const storePdf = (key: string, data: Uint8Array) => storePdfBlob(pool, key, data);
-  const deletePdf = (key: string) => deletePdfBlob(pool, key);
+  // #40 DD-89 — the ONE document path: up to 3 MB in the `pdf_blobs` table exactly
+  // as before, larger documents encrypted in run402 file storage (DD-88).
+  const encryptedStore: EncryptedStore | undefined = runtime.assets
+    ? createEncryptedStore({ pool, assets: runtime.assets, fetch: (input, init) => fetch(input, init) })
+    : undefined;
+  const blobStore: SizedBlobStore = createSizedBlobStore({
+    table: {
+      get: (key) => getPdfBlob(pool, key),
+      store: (key, data) => storePdfBlob(pool, key, data),
+      delete: (key) => deletePdfBlob(pool, key),
+    },
+    ...(encryptedStore ? { encrypted: encryptedStore } : {}),
+  });
+  const getPdf = (key: string) => blobStore.getPdf(key);
+  const storePdf = (key: string, data: Uint8Array) => blobStore.storePdf(key, data);
+  const deletePdf = (key: string) => blobStore.deletePdf(key);
 
   // #146 — readiness probes for GET /v1/health?deep=1. Bounded by the handler's
   // timeout; results surface only as ok/fail/timeout (public endpoint).
@@ -835,6 +859,8 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     getPdf,
     storePdf,
     deletePdf,
+    blobStore,
+    ...(encryptedStore ? { removeEncrypted: (key: string) => encryptedStore.remove(key) } : {}),
     fetchRawMime,
     createRun: runtime.createRun,
     emitAppEvent: emitAppEventDep,

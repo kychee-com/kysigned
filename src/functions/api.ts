@@ -64,7 +64,6 @@ import {
   recordClaimedEnvelope,
   releasePendingSendClaim,
 } from '../db/pendingSends.js';
-import { storePdfBlob } from '../db/pdfBlobs.js';
 import { createTelemetryLimiter } from '../api/telemetry.js';
 import { normalizeDomain } from '../api/signerDomainCheck.js';
 import { buildHostedSenderGate } from '../api/billingGate.js';
@@ -111,7 +110,6 @@ import { handleGetEnvelopePdfForOwner } from '../api/ownerPdf.js';
 import { handleKeyArchiveLookup } from '../api/keyArchiveProxy.js';
 import { createSqlKeyArchiveStore } from '../db/keyArchiveCache.js';
 import { handleTestResetUser } from '../api/testReset.js';
-import { getPdfBlob } from '../db/pdfBlobs.js';
 import { getEnvelope } from '../db/envelopes.js';
 import {
   handleAddAllowedSender,
@@ -270,8 +268,9 @@ function pendingSendCtx(deps: RequestDeps, sourceAddr: string | null = null): Pe
       countLive: (boundEmail) => countLivePendingSends(pool, boundEmail),
       recordEnvelope: (id, envelopeId) => recordClaimedEnvelope(pool, id, envelopeId),
       release: (id) => releasePendingSendClaim(pool, id),
-      putBlob: (storageKey, bytes) => storePdfBlob(pool, storageKey, bytes),
-      getBlob: (storageKey) => getPdfBlob(pool, storageKey),
+      // #40 DD-89 — through the size-switching seam, like every other document.
+      putBlob: (storageKey, bytes) => deps.storePdf(storageKey, bytes),
+      getBlob: (storageKey) => deps.getPdf(storageKey),
     },
     createEnvelope: async (actorEmail, request) => {
       const inner = await handleCreateEnvelope(deps.apiContext(actorEmail), request as never);
@@ -740,7 +739,7 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
               completed_at: e.completed_at ? e.completed_at.toISOString() : null,
             };
           },
-          getPdfBlob: (key) => getPdfBlob(deps.pool, key),
+          getPdfBlob: (key) => deps.getPdf(key), // #40 DD-89: the seam
         },
         params.id!,
         actorEmail,

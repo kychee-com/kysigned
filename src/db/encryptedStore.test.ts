@@ -191,6 +191,17 @@ describe('#40 DD-88 the encrypted store (plan 87.3)', () => {
     assert.ok(Buffer.from(pt).equals(doc));
   });
 
+  it('has() answers from the key table alone (no storage call)', async () => {
+    const { st, store } = setup();
+    await store.put('k', randomBytes(10));
+    const signsBefore = st.createCalls.length;
+    assert.equal(await store.has('k'), true);
+    assert.equal(await store.has('other'), false);
+    assert.equal(st.createCalls.length, signsBefore);
+    await store.remove('k');
+    assert.equal(await store.has('k'), false);
+  });
+
   it('a tampered stored object fails to read (the tag is checked)', async () => {
     const { st, store } = setup();
     await store.put('k', randomBytes(4000));

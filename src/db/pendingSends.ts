@@ -424,7 +424,15 @@ export async function releasePendingSendClaim(pool: DbPool, id: string): Promise
  * and no live draft still points at (content-addressed, so a blob shared with a
  * real envelope is never touched).
  */
-export async function deleteFinishedPendingSends(pool: DbPool, now: Date = new Date()): Promise<number> {
+export async function deleteFinishedPendingSends(
+  pool: DbPool,
+  now: Date = new Date(),
+  /**
+   * #40 DD-89: removes a large draft document kept in the encrypted store (key
+   * row first, then the object). Absent on a fork without file storage.
+   */
+  removeEncrypted?: (storageKey: string) => Promise<void>,
+): Promise<number> {
   const result = await pool.query(
     `DELETE FROM pending_sends
       WHERE claimed_envelope_id IS NOT NULL OR expires_at <= $1`,
@@ -436,5 +444,22 @@ export async function deleteFinishedPendingSends(pool: DbPool, now: Date = new D
         AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.pdf_storage_key = b.storage_key)
         AND NOT EXISTS (SELECT 1 FROM pending_sends p WHERE p.storage_key = b.storage_key)`,
   );
+  if (removeEncrypted) {
+    // The same two guards as the table pass: never a document a real envelope
+    // or a live draft still points at.
+    const orphans = await pool.query(
+      `SELECT o.storage_key FROM encrypted_objects o
+        WHERE o.storage_key LIKE 'pending/%'
+          AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.pdf_storage_key = o.storage_key)
+          AND NOT EXISTS (SELECT 1 FROM pending_sends p WHERE p.storage_key = o.storage_key)`,
+    );
+    for (const row of orphans.rows as Array<{ storage_key: string }>) {
+      try {
+        await removeEncrypted(row.storage_key);
+      } catch (err) {
+        console.error('pending-send sweep: encrypted removal failed (retried next sweep):', err);
+      }
+    }
+  }
   return result.rowCount ?? 0;
 }

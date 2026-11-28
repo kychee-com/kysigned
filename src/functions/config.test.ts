@@ -328,3 +328,51 @@ describe('buildAppDeps — run402 up generated env', () => {
     assert.equal(deps.signingEmail, 'sign@example.com');
   });
 });
+
+describe('#40 DD-89 the document seam is wired by size (plan 87.4)', () => {
+  function runtimeWithStorage(withAssets: boolean) {
+    const sql: string[] = [];
+    const uploads: Array<{ key: string; sizeBytes: number }> = [];
+    const runtime = fakeRuntime();
+    (runtime as unknown as { adminDb: unknown }).adminDb = {
+      sql: async (text: string) => {
+        sql.push(text.replace(/\s+/g, ' '));
+        return { rows: [], row_count: 1 };
+      },
+    };
+    if (withAssets) {
+      (runtime as unknown as { assets: unknown }).assets = {
+        createUpload: async (key: string, o: { sizeBytes: number }) => {
+          uploads.push({ key, sizeBytes: o.sizeBytes });
+          return { upload_id: 'up1', parts: [] };
+        },
+        completeUpload: async () => ({ status: 'completed' }),
+        getUpload: async () => ({ status: 'completed' }),
+        sign: async () => ({ signed_url: 'https://cdn.test/x' }),
+        delete: async () => ({}),
+      };
+    }
+    return { runtime, sql, uploads };
+  }
+
+  it('with file storage: a 10 MB document goes to the encrypted store and a 1 MB one to pdf_blobs', async () => {
+    const { runtime, sql, uploads } = runtimeWithStorage(true);
+    const deps = buildAppDeps(baseEnv, runtime);
+    await deps.storePdf('envelopes/big/document.pdf', new Uint8Array(10_000_000));
+    assert.deepEqual(uploads, [{ key: 'envelopes/big/document.pdf', sizeBytes: 10_000_016 }]);
+    assert.ok(sql.some((s) => /INSERT INTO encrypted_objects/.test(s)));
+    assert.ok(!sql.some((s) => /INSERT INTO pdf_blobs/.test(s)));
+    await deps.storePdf('envelopes/small/document.pdf', new Uint8Array(1_000_000));
+    assert.ok(sql.some((s) => /INSERT INTO pdf_blobs/.test(s)));
+    assert.equal(uploads.length, 1);
+    assert.equal(typeof deps.removeEncrypted, 'function');
+  });
+
+  it('a fork without file storage keeps even a 10 MB document in pdf_blobs, and has no removeEncrypted', async () => {
+    const { runtime, sql } = runtimeWithStorage(false);
+    const deps = buildAppDeps(baseEnv, runtime);
+    await deps.storePdf('envelopes/big/document.pdf', new Uint8Array(10_000_000));
+    assert.ok(sql.some((s) => /INSERT INTO pdf_blobs/.test(s)));
+    assert.equal(deps.removeEncrypted, undefined);
+  });
+});

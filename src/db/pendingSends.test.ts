@@ -252,6 +252,35 @@ describe('deleteFinishedPendingSends — held no longer than the job needs (AC-2
     assert.match(blobs.text, /NOT EXISTS[\s\S]*envelopes/, 'never deletes a blob a real envelope still points at');
     assert.match(blobs.text, /NOT EXISTS[\s\S]*pending_sends/, 'never deletes a blob a live draft still points at');
   });
+
+  it('#40 DD-89: an unclaimed guest draft carrying a large (encrypted) document has its key and object removed too, under the same two guards', async () => {
+    const { pool, queries } = capturePool((text) =>
+      text.includes('FROM encrypted_objects')
+        ? { rows: [{ storage_key: 'pending/aaa/original.pdf' }, { storage_key: 'pending/bbb/original.pdf' }], rowCount: 2 }
+        : { rows: [], rowCount: 1 },
+    );
+    const removed: string[] = [];
+    await deleteFinishedPendingSends(pool, new Date('2026-08-02T10:00:00.000Z'), async (k) => { removed.push(k); });
+    assert.deepEqual(removed, ['pending/aaa/original.pdf', 'pending/bbb/original.pdf']);
+    const sel = queries.find((q) => q.text.includes('FROM encrypted_objects'))!;
+    assert.match(sel.text, /storage_key LIKE 'pending\/%'/);
+    assert.match(sel.text, /NOT EXISTS[\s\S]*envelopes/);
+    assert.match(sel.text, /NOT EXISTS[\s\S]*pending_sends/);
+  });
+
+  it('#40: one failed encrypted removal does not stop the others (fail-soft housekeeping)', async () => {
+    const { pool } = capturePool((text) =>
+      text.includes('FROM encrypted_objects')
+        ? { rows: [{ storage_key: 'pending/a' }, { storage_key: 'pending/b' }], rowCount: 2 }
+        : { rows: [], rowCount: 0 },
+    );
+    const removed: string[] = [];
+    await deleteFinishedPendingSends(pool, new Date(), async (k) => {
+      if (k === 'pending/a') throw new Error('storage blip');
+      removed.push(k);
+    });
+    assert.deepEqual(removed, ['pending/b']);
+  });
 });
 
 // ── F-028 (red team cycle 22, P0) ────────────────────────────────────────────
