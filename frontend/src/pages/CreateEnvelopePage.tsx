@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, apiGet, apiPatch, apiPost, formatUsd, type CreditBalance } from '../lib/api'
 import { CEREMONY_ABANDONED_NOTICE, friendlyCreateError, friendlyGoogleError, friendlyRestoreError, RESTORE_LINK_FAILED, SAMPLE_LOAD_FAILED, SESSION_EXPIRED } from '../lib/friendlyError'
-import { isPdfTooLarge, pdfTooLargeMessage } from '../lib/pdfSize'
+import {
+  INLINE_MAX_BYTES,
+  isOverDocumentMax,
+  documentTooLargeMessage,
+  recordWillBeLinked,
+  uploadEncrypted,
+  putPart,
+} from '../lib/largeDocuments'
 import { useAuth } from '../auth/auth-core'
 import { SignInScreen } from '../auth/SignInScreen'
 import { trackEvent, GA_EVENTS } from '../lib/analytics'
@@ -141,6 +148,8 @@ export function CreateEnvelopePage() {
   const [message, setMessage] = useState('')
   const [expiryDays, setExpiryDays] = useState<number>(DEFAULT_EXPIRY_DAYS)
   const [submitting, setSubmitting] = useState(false)
+  // #40 F-3.5a — how far the encrypted upload of a large document has got (null: none running).
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   // F-39.3 — the sign-in gate at Send. 'form' = drafting; 'gate' = a validated
   // guest draft is HELD (heldPayloadRef) while the in-flow SignInScreen runs;
@@ -348,7 +357,9 @@ export function CreateEnvelopePage() {
     // still tweak it afterward (Barry QA).
     setDocName(f.name.replace(/\.pdf$/i, ''))
     // Instant feedback: flag an oversize PDF the moment it's picked.
-    if (isPdfTooLarge(f.size)) { setError(pdfTooLargeMessage(f.size)); setFirstError('file') }
+    // #40 F-3.5a — the pick-time maximum is the document ceiling (15.7 MB); a
+    // larger document goes as an encrypted upload, but only at the commit.
+    if (isOverDocumentMax(f.size)) { setError(documentTooLargeMessage(f.size)); setFirstError('file') }
     else if (firstError === 'file') { setFirstError(null); setError('') }
   }
   // F-44 (AC-265) — autofocusing the first signer SCROLLS a phone past the
@@ -552,10 +563,38 @@ export function CreateEnvelopePage() {
    * The actual create POST + success routing — one path for both the classic
    * signed-in Send and the F-39.3 held send after the gate.
    */
-  const dispatchEnvelope = async (payload: Record<string, unknown>) => {
+  /**
+   * #40 F-3.5a (DD-90) — turn a payload that names a large document by its size
+   * into one that carries it: encrypt it here, upload it straight to storage,
+   * and name the upload. Called only at the commit (a signed-in Send, or the
+   * guest's draft commit at the gate), never at pick time or for the preflight.
+   */
+  const toCommitPayload = async (payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (payload.pdf_upload_size === undefined) return payload
+    if (!file) throw new Error('a large document must be picked in this browser')
+    const { pdf_upload_size: _size, ...rest } = payload
+    void _size
+    setUploadProgress(0)
+    try {
+      const ref = await uploadEncrypted(new Uint8Array(await file.arrayBuffer()), {
+        post: (path, body) => apiPost(path, body),
+        put: putPart,
+        onProgress: (p) => setUploadProgress(p),
+      })
+      return { ...rest, pdf_upload: ref }
+    } finally {
+      setUploadProgress(null)
+    }
+  }
+
+  const dispatchEnvelope = async (payloadIn: Record<string, unknown>) => {
     setSubmitting(true)
     setError('')
+    // Held across the try so a 401 re-holds the COMMITTED payload: a large
+    // document already uploaded is not uploaded again after signing back in.
+    let payload = payloadIn
     try {
+      payload = await toCommitPayload(payloadIn)
       const result = await apiPost<{
         envelope_id: string
         // 2026-06-21 — per-signer send outcome. `undeliverable`/`failed` mean the
@@ -644,7 +683,11 @@ export function CreateEnvelopePage() {
    */
   const buildPayload = async (): Promise<Record<string, unknown>> => {
     if (!file) throw new Error('buildPayload called without a locally selected document')
-    const base64 = await new Promise<string>((resolve) => {
+    // #40 F-3.5a — a document over the inline limit is described by its size
+    // here (the preflight sizes it); it leaves the browser, encrypted, only at
+    // the commit (toCommitPayload).
+    const large = file.size > INLINE_MAX_BYTES
+    const base64 = large ? '' : await new Promise<string>((resolve) => {
       const reader = new FileReader()
       reader.onload = () => resolve((reader.result as string).split(',')[1])
       reader.readAsDataURL(file!)
@@ -657,7 +700,7 @@ export function CreateEnvelopePage() {
     }))
     return {
       document_name: docName,
-      pdf_base64: base64,
+      ...(large ? { pdf_upload_size: file.size } : { pdf_base64: base64 }),
       signers: signerList,
       auto_close: autoClose,
       // F-3.8 — a blank message is no message (the email then has no message block).
@@ -689,7 +732,7 @@ export function CreateEnvelopePage() {
     if (!file && !isRestored) { setError('Please upload a PDF'); setFirstError('file'); scrollToTop(); return }
     // Reject oversize PDFs here, with a clear message — otherwise the base64 upload
     // inflates past the 6 MiB Lambda invoke cap and the gateway returns an opaque 502.
-    if (file && isPdfTooLarge(file.size)) { setError(pdfTooLargeMessage(file.size)); setFirstError('file'); scrollToTop(); return }
+    if (file && isOverDocumentMax(file.size)) { setError(documentTooLargeMessage(file.size)); setFirstError('file'); scrollToTop(); return }
     if (!docName.trim()) { setError('Please enter a document name'); setFirstError('docName'); scrollToTop(); return }
     if (signers.some((s) => !s.email || !s.name)) { setError('All signers need name and email'); setFirstError('signers'); scrollToTop(); return }
     setFirstError(null)
@@ -759,7 +802,7 @@ export function CreateEnvelopePage() {
    */
   const storeDraftForLink = async (email: string): Promise<string> => {
     if (draftHandle) return draftHandle // a restored draft is already stored
-    const payload = heldPayloadRef.current ?? (await buildPayload())
+    const payload = await toCommitPayload(heldPayloadRef.current ?? (await buildPayload()))
     const { draft_id } = await apiPost<{ draft_id: string }>('/v1/pending-send', { email, ...payload })
     setDraftHandle(draft_id)
     setCommittedSnapshot(currentSnapshot({ docName, signers, autoClose, message, expiryDays }))
@@ -785,7 +828,7 @@ export function CreateEnvelopePage() {
       allowNavRef.current = true
       return draftHandle // a restored draft is already stored
     }
-    const payload = heldPayloadRef.current ?? (await buildPayload())
+    const payload = await toCommitPayload(heldPayloadRef.current ?? (await buildPayload()))
     const { draft_id } = await apiPost<{ draft_id: string }>('/v1/pending-send', { ceremony: true, ...payload })
     setDraftHandle(draft_id)
     setCommittedSnapshot(currentSnapshot({ docName, signers, autoClose, message, expiryDays }))
@@ -1095,12 +1138,19 @@ export function CreateEnvelopePage() {
                 </div>
               )}
             </div>
-            <p className="text-xs text-gray-500 mt-1">Max 3 MB per PDF.</p>
+            <p className="text-xs text-gray-500 mt-1">Max 15.7 MB per PDF.</p>
             {/* F-44.3 — the retention trust line: exactly the F-9.3 claim
                 (deleted shortly after delivery to all parties), never more. */}
             <p className="text-xs text-gray-500 mt-0.5" data-testid="retention-trust-line">
               Your PDF is deleted from our servers shortly after everyone receives the signed record. Your inbox keeps the proof.
             </p>
+            {/* #40 F-44.3 (AC-321) — the second line, only while the document and
+                the signers entered so far would make a record too large to email. */}
+            {file && recordWillBeLinked(file.size, signers.length) && (
+              <p className="text-xs text-gray-600 mt-0.5" data-testid="link-delivery-line">
+                This signed record will be too large to email. Everyone will get a private download link instead (they confirm their email address to download), and we delete the record 30 days after the last person signs.
+              </p>
+            )}
             {/* F-44.2 (AC-262) — the researcher's path, directly under the
                 picker: guest and signed-in alike. Lives with the picker, so a
                 restored draft (no picker, F-40.4) never shows it. */}
@@ -1322,7 +1372,12 @@ export function CreateEnvelopePage() {
           </label>
         </div>
 
-        <button type="submit" disabled={submitting}
+        {uploadProgress !== null && (
+          <p className="text-sm text-gray-600 text-center" role="status" data-testid="upload-progress">
+            Uploading your document securely: {Math.round(uploadProgress * 100)}%
+          </p>
+        )}
+        <button type="submit" disabled={submitting || uploadProgress !== null}
                 className="w-full py-3 bg-gray-900 text-white rounded-lg font-medium hover:bg-gray-800 disabled:opacity-40">
           {submitting ? 'Sending...' : 'Send for Signing'}
         </button>

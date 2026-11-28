@@ -342,3 +342,27 @@ describe('#40 the preflight states completion_delivery (AC-316) and the size ref
     assert.equal(lower.status, 413);
   });
 });
+
+describe('#40 the editor\'s preflight for a large file sends only its size (pdf_upload_size, plan 87.8)', () => {
+  const body = (n: number, signers = 1) => ({
+    document_name: 'Big',
+    signers: Array.from({ length: signers }, (_, i) => ({ email: `s${i}@example.com`, name: `S${i}` })),
+    pdf_upload_size: n,
+  });
+  it('a valid size is sized like a document: completion_delivery from the estimate', async () => {
+    const r = await handleCreatePreflight(body(10_000_000));
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { completion_delivery?: string }).completion_delivery, 'download_link');
+  });
+  it('over the document ceiling → the 413 naming it', async () => {
+    const r = await handleCreatePreflight(body(15_800_000));
+    assert.equal(r.status, 413);
+    assert.equal((r.body as { code: string }).code, 'rate_size_document');
+  });
+  it('a size that is not a positive whole number is a 400', async () => {
+    for (const bad of [0, -1, 1.5, '10']) {
+      const r = await handleCreatePreflight({ ...body(1), pdf_upload_size: bad as never });
+      assert.equal(r.status, 400, String(bad));
+    }
+  });
+});

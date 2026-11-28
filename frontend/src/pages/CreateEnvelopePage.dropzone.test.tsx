@@ -57,7 +57,7 @@ const pdfFile = (name = 'dropped-contract.pdf') =>
 
 const oversizePdf = () => {
   const f = pdfFile('huge.pdf');
-  Object.defineProperty(f, 'size', { value: 3_100_000 });
+  Object.defineProperty(f, 'size', { value: 16_000_000 }); // #40: over the 15.7 MB document maximum (AC-263)
   return f;
 };
 

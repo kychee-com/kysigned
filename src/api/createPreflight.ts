@@ -88,6 +88,16 @@ export async function handleCreatePreflight(
     }
   }
 
+  // #40 (plan 87.8) — the web editor preflights a large file by its SIZE alone:
+  // the document leaves the browser only at the commit (F-3.5a), as pdf_upload.
+  const uploadSize = body['pdf_upload_size'];
+  if (uploadSize !== undefined) {
+    if (typeof uploadSize !== 'number' || !Number.isSafeInteger(uploadSize) || uploadSize <= 0) {
+      return { status: 400, body: { code: 'validation_pdf_upload_size', error: 'pdf_upload_size must be the document size in bytes.' } };
+    }
+    if (opts.documentBytes === undefined) opts = { ...opts, documentBytes: uploadSize };
+  }
+
   if (!body['pdf_base64'] && !body['pdf_url'] && opts.documentBytes === undefined) {
     return { status: 400, body: { code: 'validation_pdf', error: 'Provide pdf_base64 or pdf_url' } };
   }
