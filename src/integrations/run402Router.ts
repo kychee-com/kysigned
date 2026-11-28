@@ -112,6 +112,14 @@ export const API_ROUTES: RouteDef[] = [
   // a session or key, when present, makes the upload that creator's own.
   { method: 'POST', pattern: '/v1/uploads', name: 'openUpload', auth: 'public' },
   { method: 'POST', pattern: '/v1/uploads/:id/complete', name: 'completeUpload', auth: 'public' },
+  // #40 DD-93 — the record page. PUBLIC: the parties have no account; the link
+  // alone downloads nothing (an emailed code or a session for the address is
+  // required, enforced in the handler).
+  { method: 'GET', pattern: '/v1/record/:token', name: 'recordStatus', auth: 'public' },
+  { method: 'POST', pattern: '/v1/record/:token/confirm', name: 'recordConfirm', auth: 'public' },
+  { method: 'POST', pattern: '/v1/record/:token/confirm-code', name: 'recordConfirmCode', auth: 'public' },
+  { method: 'GET', pattern: '/v1/record/:token/download', name: 'recordDownload', auth: 'public' },
+  { method: 'POST', pattern: '/v1/record-confirm/:token', name: 'recordConfirmLink', auth: 'public' },
   { method: 'GET', pattern: '/v1/pending-send/:id', name: 'getPendingSend', auth: 'public' },
   { method: 'PATCH', pattern: '/v1/pending-send/:id', name: 'patchPendingSend', auth: 'public' },
   { method: 'POST', pattern: '/v1/pending-send/:id/claim', name: 'claimPendingSend', auth: 'session' },

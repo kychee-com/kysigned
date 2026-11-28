@@ -83,6 +83,8 @@ import {
 } from '../db/linkedRecords.js';
 import type { LinkDelivery } from '../api/distributeBundle.js';
 import type { DeletionStorage } from '../api/accountDeletion.js';
+import type { RecordAccessCtx } from '../api/recordAccess.js';
+import { createSqlRecordAccessStore } from '../db/recordAccessStore.js';
 import { consumeUpload, EDITOR_UPLOAD_WINDOW_MS, type EditorUploadsCtx } from '../api/editorUploads.js';
 import { getSignatureArtifact } from '../db/signatureArtifacts.js';
 import { resolveSenderGate } from '../api/billingGate.js';
@@ -408,6 +410,8 @@ export interface AppDeps {
   editorUploads?: EditorUploadsCtx;
   /** #40 DD-92 — delete a linked record now; absent without file storage. */
   expireLinkedRecord?: (envelopeId: string) => Promise<boolean>;
+  /** #40 DD-93 — the record page's API; absent without file storage. */
+  recordAccess?: RecordAccessCtx;
   /** #40 DD-92 — the sweep backstop for linked records. */
   sweepLinkedRecords?: (now: Date) => Promise<number>;
   /** #40 — the storage account deletion uses (documents, and linked records where file storage exists). */
@@ -940,6 +944,18 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
       ? {
           expireLinkedRecord: (id: string) => expireLinkedRecord(pool, encryptedStore, id, new Date()),
           sweepLinkedRecords: (now: Date) => sweepExpiredRecords(pool, encryptedStore, now),
+        }
+      : {}),
+    ...(encryptedStore
+      ? {
+          recordAccess: {
+            store: createSqlRecordAccessStore(pool),
+            signedDownload: (key: string, ttl: number) => encryptedStore.signedDownload(key, ttl),
+            emailProvider,
+            operatorDomain,
+            baseUrl,
+            proofTtlMs: (sessionTtlDays ?? 7) * 24 * 60 * 60 * 1000,
+          },
         }
       : {}),
     accountDeletionStorage: (): DeletionStorage => ({

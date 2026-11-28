@@ -510,6 +510,36 @@ export const templates = {
     };
   },
 
+  /**
+   * #40 (F-9.10, DD-93) — the confirmation kysigned emails before a record
+   * download: a 6-digit code (typed on the record page, in the browser that
+   * asked) and a confirm link (opens a page whose Confirm button proves the
+   * address). Names nothing about the envelope; creates no account.
+   */
+  recordConfirmation(vars: { code: string; confirmUrl: string; minutes: number; operatorDomain: string }) {
+    return {
+      subject: `Your kysigned download code: ${vars.code}`,
+      html: wrap(`Confirm your email address`, `
+        <p style="margin:0 0 15px;">Someone asked to download a signing record sent to this email address. If that was you, enter this code on the download page:</p>
+        <p style="margin:0 0 18px;font-family:monospace;font-size:28px;letter-spacing:6px;font-weight:700;color:#1a1a2e;">${vars.code}</p>
+        <p style="margin:0 0 15px;">Or open this link and press Confirm:</p>
+        <table cellpadding="0" cellspacing="0" style="margin:0 0 18px;">
+        <tr><td width="300" align="center" style="width:300px;background:#1a1a2e;border:1px solid #1a1a2e;border-radius:6px;padding:13px 20px;text-align:center;">
+        <a href="${vars.confirmUrl}" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:16px;">Confirm and download</a>
+        </td></tr>
+        </table>
+        <p style="margin:0 0 15px;font-size:13px;color:#666;">The code and the link work for ${vars.minutes} minutes. If you did not ask for this, ignore this email: nothing is downloaded without it.</p>
+      `),
+      text: textWrap(
+        `Someone asked to download a signing record sent to this email address. If that was you, enter this code on the download page:\n\n${vars.code}\n\n` +
+        `Or open this link and press Confirm:\n${vars.confirmUrl}\n\n` +
+        `The code and the link work for ${vars.minutes} minutes. If you did not ask for this, ignore this email: nothing is downloaded without it.`
+      ),
+      from: `notifications@${vars.operatorDomain}`,
+      replyTo: `info@${vars.operatorDomain}`,
+    };
+  },
+
   voidNotification(vars: { signerName: string; senderName: string; documentName: string; operatorDomain: string }) {
     return {
       subject: `"${vars.documentName}" has been voided`,

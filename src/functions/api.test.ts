@@ -1920,3 +1920,73 @@ describe('#40 POST /v1/uploads and /v1/uploads/:id/complete', () => {
     assert.equal(res.status, 404);
   });
 });
+
+// ── #40 (spec 0.80.0 F-9.10, plan 87.11, DD-93): the record routes ──
+describe('#40 /v1/record routes and the download cookies', () => {
+  const TOKEN = 'T'.repeat(43);
+  async function recordDeps() {
+    const { memRecordAccessStore } = await import('../api/recordAccess.testpool.js');
+    const m = memRecordAccessStore(new Date(Date.now() + 30 * 86_400_000));
+    m.addLink(TOKEN, 'alice@x.com');
+    const sent: Array<{ text: string }> = [];
+    const deps = makeDeps({
+      recordAccess: {
+        store: m.store,
+        signedDownload: async (key: string) => ({ url: `https://cdn.test/${key}`, keyB64: 'KEY', nonceB64: 'IV', byteCount: 1 }),
+        emailProvider: { async send(msg: { text: string }) { sent.push(msg); return { messageId: 'm' }; } },
+        operatorDomain: 'kysigned.com',
+        baseUrl: 'https://kysigned.com',
+        proofTtlMs: 86_400_000,
+      },
+    } as unknown as Partial<RequestDeps>);
+    return { deps, sent };
+  }
+  const cookieOf = (res: Response, name: string) =>
+    (res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') ?? '']).find((c) => c.startsWith(`${name}=`)) ?? '';
+
+  it('GET /v1/record/:token — live answers size and end only; unknown is the plain 404', async () => {
+    const { deps } = await recordDeps();
+    const live = await handleRequest(req('GET', `/v1/record/${TOKEN}`), deps);
+    assert.equal(live.status, 200);
+    assert.deepEqual(Object.keys((await live.json()) as object).sort(), ['expires_at', 'size_bytes', 'state']);
+    const unknown = await handleRequest(req('GET', `/v1/record/${'U'.repeat(43)}`), deps);
+    assert.equal(unknown.status, 404);
+  });
+
+  it('confirm → code → download: the challenge cookie binds the code, the proof cookie unlocks the download', async () => {
+    const { deps, sent } = await recordDeps();
+    const ask = await handleRequest(req('POST', `/v1/record/${TOKEN}/confirm`, { body: '{}' }), deps);
+    assert.equal(ask.status, 200);
+    const dlc = cookieOf(ask, 'kysigned_dlc');
+    assert.match(dlc, /HttpOnly/);
+    assert.match(dlc, /SameSite=Lax/);
+    const code = /\b(\d{6})\b/.exec(sent[0]!.text)![1]!;
+    const confirm = await handleRequest(
+      req('POST', `/v1/record/${TOKEN}/confirm-code`, { headers: { cookie: dlc.split(';')[0]! }, body: JSON.stringify({ code }) }),
+      deps,
+    );
+    assert.equal(confirm.status, 200);
+    const dl = cookieOf(confirm, 'kysigned_dl');
+    assert.match(dl, /HttpOnly/);
+    assert.match(dl, /Max-Age=86400/);
+    const noProof = await handleRequest(req('GET', `/v1/record/${TOKEN}/download`), deps);
+    assert.equal(noProof.status, 401);
+    const got = await handleRequest(req('GET', `/v1/record/${TOKEN}/download`, { headers: { cookie: dl.split(';')[0]! } }), deps);
+    assert.equal(got.status, 200);
+    assert.equal(((await got.json()) as { key: string }).key, 'KEY');
+  });
+
+  it('POST /v1/record-confirm/:token (the emailed link\'s button) sets the proof cookie', async () => {
+    const { deps, sent } = await recordDeps();
+    await handleRequest(req('POST', `/v1/record/${TOKEN}/confirm`, { body: '{}' }), deps);
+    const confirmTok = /record-confirm\/([A-Za-z0-9_-]{43})/.exec(sent[0]!.text)![1]!;
+    const r = await handleRequest(req('POST', `/v1/record-confirm/${confirmTok}`, { body: '{}' }), deps);
+    assert.equal(r.status, 200);
+    assert.ok(cookieOf(r, 'kysigned_dl'));
+  });
+
+  it('a service without file storage answers 404 on every record route', async () => {
+    const r = await handleRequest(req('GET', `/v1/record/${TOKEN}`), makeDeps());
+    assert.equal(r.status, 404);
+  });
+});

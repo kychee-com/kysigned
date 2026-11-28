@@ -38,6 +38,8 @@ import { summarizeTelemetry } from '../db/telemetryEvents.js';
 import { deriveCountry, deriveDevice } from '../api/telemetryDerive.js';
 import { csrfOk, resolveSession } from '../api/auth/session.js';
 import { openUpload, completeUpload, consumeUpload, type UploadOwner } from '../api/editorUploads.js';
+import { recordStatus, requestConfirmation, confirmCode, confirmByLink, recordDownload, CODE_TTL_MS } from '../api/recordAccess.js';
+import { randomBytes } from 'node:crypto';
 import { resolveApiKey } from '../api/auth/apiKeyAuth.js';
 import { extractBearerKey } from '../api/auth/apiKeyAuth.js';
 import { isOperator } from '../api/auth/operator.js';
@@ -271,6 +273,17 @@ async function hasSession(deps: RequestDeps, req: Request, cookies: Record<strin
   const authz = req.headers.get('authorization');
   if (authz !== null && authz.trim() !== '') return (await resolveApiKey(deps.pool, authz)) !== null;
   return (await resolveSession(deps.pool, deps.sessionConfig, cookies)) !== null;
+}
+
+/** #40 DD-93 — the record page's cookies, with the session cookie's attributes. */
+const DL_CHALLENGE_COOKIE = 'kysigned_dlc';
+const DL_PROOF_COOKIE = 'kysigned_dl';
+function recordCookie(deps: RequestDeps, name: string, value: string, maxAgeSeconds: number): string {
+  const a = [`${name}=${value}`, 'HttpOnly', 'Path=/', 'SameSite=Lax'];
+  if (deps.sessionConfig.secure !== false) a.push('Secure');
+  if (deps.sessionConfig.cookieDomain) a.push(`Domain=${deps.sessionConfig.cookieDomain}`);
+  a.push(`Max-Age=${maxAgeSeconds}`);
+  return a.join('; ');
 }
 
 /** #40 DD-90 — who owns an upload: the caller's session or key, else a guest. */
@@ -646,6 +659,37 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
     // ── F-40 — the pending send: the draft that outlives the composing tab ──
     // The first three are reachable without a session by design (the visitor
     // holding a draft does not have one yet); every bound is inside the handler.
+    // ── #40 DD-93 — the record page: status, confirmation, download ──
+    case 'recordStatus':
+    case 'recordConfirm':
+    case 'recordConfirmCode':
+    case 'recordDownload':
+    case 'recordConfirmLink': {
+      const ra = deps.recordAccess;
+      if (!ra) return json({ error: 'Not found', code: 'not_found' }, 404);
+      const token = params.token ?? '';
+      if (name === 'recordStatus') {
+        const r = await recordStatus(ra, token);
+        return json(r.body, r.status);
+      }
+      if (name === 'recordConfirm') {
+        const browser = cookies[DL_CHALLENGE_COOKIE] || randomBytes(32).toString('base64url');
+        const r = await requestConfirmation(ra, token, browser);
+        return json(r.body, r.status, [recordCookie(deps, DL_CHALLENGE_COOKIE, browser, Math.floor(CODE_TTL_MS / 1000))]);
+      }
+      if (name === 'recordConfirmCode' || name === 'recordConfirmLink') {
+        const r =
+          name === 'recordConfirmCode'
+            ? await confirmCode(ra, token, String(((await readJsonBody(req)) as { code?: unknown }).code ?? ''), cookies[DL_CHALLENGE_COOKIE] ?? '')
+            : await confirmByLink(ra, token);
+        const set = r.proofToken ? [recordCookie(deps, DL_PROOF_COOKIE, r.proofToken, Math.floor(ra.proofTtlMs / 1000))] : undefined;
+        return json(r.body, r.status, set);
+      }
+      const session = await resolveSession(deps.pool, deps.sessionConfig, cookies);
+      const r = await recordDownload(ra, token, cookies[DL_PROOF_COOKIE] ?? null, session?.email ?? null);
+      return json(r.body, r.status);
+    }
+
     // ── #40 DD-90 — the editor's encrypted large-document upload ──
     case 'openUpload':
     case 'completeUpload': {
