@@ -402,6 +402,53 @@ describe('Envelope API — from spec acceptance criteria', () => {
       });
     });
 
+    // ── #40 (spec 0.80.0 F-3.5a, plan 87.7, DD-90): the create names an editor upload ──
+    describe('#40 pdf_upload on create', () => {
+      const REF = { upload_id: '00000000-0000-4000-8000-000000000001', key: 'k', iv: 'i' };
+      const pdfBytes = () => Uint8Array.from(Buffer.from(TEST_FIXTURE_PDF_B64, 'base64'));
+
+      it('uses the upload as the creator\'s own and creates the envelope from its bytes', async () => {
+        const seen: unknown[] = [];
+        const result = await handleCreateEnvelope(
+          {
+            pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: 'alice@example.com',
+            consumeUpload: async (owner, ref) => { seen.push([owner, ref]); return { ok: true, bytes: pdfBytes() }; },
+          },
+          { document_name: 'Uploaded', pdf_upload: REF, signers: [{ email: 'b@example.com', name: 'B' }] },
+        );
+        assert.equal(result.status, 201, JSON.stringify(result.body));
+        assert.deepEqual(seen, [[{ kind: 'session', email: 'alice@example.com' }, REF]]);
+      });
+
+      it('an expired or foreign upload is the upload\'s own refusal, and nothing is created', async () => {
+        const before = db.envelopes.length;
+        const result = await handleCreateEnvelope(
+          {
+            pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: 'alice@example.com',
+            consumeUpload: async () => ({ ok: false, status: 410, body: { code: 'state_upload_expired', error: 'expired' } }),
+          },
+          { document_name: 'Uploaded', pdf_upload: REF, signers: [{ email: 'b@example.com', name: 'B' }] },
+        );
+        assert.equal(result.status, 410);
+        assert.equal((result.body as { code: string }).code, 'state_upload_expired');
+        assert.equal(db.envelopes.length, before);
+      });
+
+      it('pdf_bytes is honoured only as real bytes (a claim), never from a JSON body', async () => {
+        const result = await handleCreateEnvelope(
+          { pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: 'alice@example.com' },
+          { document_name: 'X', pdf_bytes: [1, 2, 3] as never, signers: [{ email: 'b@example.com', name: 'B' }] },
+        );
+        assert.equal(result.status, 400);
+        assert.equal((result.body as { code: string }).code, 'validation_pdf');
+        const ok = await handleCreateEnvelope(
+          { pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: 'alice@example.com' },
+          { document_name: 'X', pdf_bytes: pdfBytes(), signers: [{ email: 'b@example.com', name: 'B' }] },
+        );
+        assert.equal(ok.status, 201, JSON.stringify(ok.body));
+      });
+    });
+
     // F-017 (system-test Cycle 14): a fetched/decoded blob that is NOT a valid PDF
     // must be a clean, taxonomy-coded 400 — never the uncoded 500 that pdf-lib's
     // PDFDocument.load throws deep in per-signer assembly. NOT an SSRF case.

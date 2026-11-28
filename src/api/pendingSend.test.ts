@@ -535,3 +535,55 @@ describe('F-3.8 (#163) — the message to signers and the expiry through the doo
     assert.equal('expiry_days' in body, false);
   });
 });
+
+// ── #40 (spec 0.80.0 F-3.5a, plan 87.7, DD-90): a guest's large document ─────
+describe('#40 a guest draft can carry an editor upload instead of pdf_base64', () => {
+  const REF = { upload_id: '00000000-0000-4000-8000-000000000001', key: 'k', iv: 'i' };
+  const BIG = new Uint8Array(10_000_000).fill(1);
+
+  it('the email path uses the upload as a guest\'s, stores its bytes under pending/, and never needs pdf_base64', async () => {
+    const consume = mock.fn(async () => ({ ok: true as const, bytes: BIG }));
+    const c = ctx({ consumeUpload: consume });
+    const { pdf_base64: _drop, ...noPdf } = VALID_BODY;
+    void _drop;
+    const res = await handleCreatePendingSend(c, { ...noPdf, pdf_upload: REF });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(consume.mock.calls[0]!.arguments, [{ kind: 'guest' }, REF]);
+    const put = (c.store.putBlob as ReturnType<typeof mock.fn>).mock.calls[0]!;
+    assert.match(put.arguments[0] as string, /^pending\//);
+    assert.equal((put.arguments[1] as Uint8Array).byteLength, 10_000_000);
+  });
+
+  it('an expired upload is the upload\'s own 410, and nothing is stored', async () => {
+    const c = ctx({ consumeUpload: mock.fn(async () => ({ ok: false as const, status: 410, body: { code: 'state_upload_expired' } })) });
+    const { pdf_base64: _drop, ...noPdf } = VALID_BODY;
+    void _drop;
+    const res = await handleCreatePendingSend(c, { ...noPdf, pdf_upload: REF });
+    assert.equal(res.status, 410);
+    assert.equal((res.body as { code: string }).code, 'state_upload_expired');
+    assert.equal((c.store.create as ReturnType<typeof mock.fn>).mock.callCount(), 0);
+  });
+
+  it('the Google ceremony path takes an upload too', async () => {
+    const consume = mock.fn(async () => ({ ok: true as const, bytes: BIG }));
+    const c = ctx({ consumeUpload: consume, ceremonyLimiter: { allow: () => true } as never });
+    (c.store as unknown as Record<string, unknown>).createCeremony = mock.fn(async () => 'ps_cer.secret-half');
+    const { pdf_base64: _drop, email: _e, ...noPdf } = VALID_BODY;
+    void _drop; void _e;
+    const res = await handleCreateCeremonyPendingSend(c, { ...noPdf, ceremony: true, pdf_upload: REF });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(consume.mock.callCount(), 1);
+  });
+
+  it('the claim hands a 10 MB stored document to the create as bytes, not base64 (no 3 MB inline cap)', async () => {
+    const created = mock.fn(async (_who: string, _body: Record<string, unknown>) => ({ status: 201, body: { envelope_id: 'env_big' } }));
+    const c = ctx({ createEnvelope: created as never });
+    (c.store.getBlob as ReturnType<typeof mock.fn>).mock.mockImplementation(async () => BIG);
+    const res = await handleClaimPendingSend(c, HANDLE, 'creator@example.com');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const body = created.mock.calls[0]!.arguments[1] as Record<string, unknown>;
+    assert.ok(body.pdf_bytes instanceof Uint8Array);
+    assert.equal((body.pdf_bytes as Uint8Array).byteLength, 10_000_000);
+    assert.equal(body.pdf_base64, undefined);
+  });
+});

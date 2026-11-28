@@ -40,6 +40,8 @@ export interface PreflightOpts {
   probePdfUrlSize?: (url: string) => Promise<number | null>;
   /** #40 F-3.5 — the operator record ceiling (bytes); absent = the 50 MiB default. */
   bundleSizeCeilingBytes?: number;
+  /** #40 DD-90 — the size of a document the caller already holds as bytes (an editor upload). */
+  documentBytes?: number;
 }
 
 export async function handleCreatePreflight(
@@ -86,7 +88,7 @@ export async function handleCreatePreflight(
     }
   }
 
-  if (!body['pdf_base64'] && !body['pdf_url']) {
+  if (!body['pdf_base64'] && !body['pdf_url'] && opts.documentBytes === undefined) {
     return { status: 400, body: { code: 'validation_pdf', error: 'Provide pdf_base64 or pdf_url' } };
   }
   if (typeof body['document_name'] !== 'string' || body['document_name'].trim() === '') {
@@ -141,6 +143,7 @@ export async function handleCreatePreflight(
   // #40 F-3.5 — the same two ceilings and the same 413 as the create, and how the
   // record will be delivered (AC-316); 'unknown' when the size cannot be learned.
   let completionDelivery: 'attachment' | 'download_link' | 'unknown' = 'unknown';
+  if (documentBytes === null && opts.documentBytes !== undefined) documentBytes = opts.documentBytes;
   if (documentBytes !== null) {
     const est = estimateBundleSize(documentBytes, signers.length, opts.bundleSizeCeilingBytes ? { ceilingBytes: opts.bundleSizeCeilingBytes } : {});
     if (!est.ok) {

@@ -24,6 +24,6 @@
     "021_archive_statement.sql": "sha256:3d649a87e848382d12c7ed4a56c547f7f4b1afebacfc84e0eb65652895682d40",
     "022_signer_rejections.sql": "sha256:7cd0e315350376bbe9eee112a0405d3cd3675bd233fd9659ad4919b8f8dec4f0",
     "023_key_archive_cache.sql": "sha256:2d4c8569adf921e659a4eaa6aa6679e852633b65fad344af71844ec43696a6dc",
-    "024_large_records.sql": "sha256:dc6b73b49734c0539abf75efa402d3701b88fa39cb7da577ecdbf9e978cd8d8f"
+    "024_large_records.sql": "sha256:bbbb9742b099d16184800a8c1330e51b58491378ca3155732d9f48255c73472d"
   }
 }

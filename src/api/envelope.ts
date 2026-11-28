@@ -54,6 +54,13 @@ import type { SignerDomainChecker, SignerWarning } from './signerDomainCheck.js'
 export interface CreateEnvelopeRequest {
   pdf_base64?: string;
   pdf_url?: string;
+  /** #40 F-3.5a — a document the web editor uploaded encrypted (DD-90). */
+  pdf_upload?: { upload_id: string; key: string; iv: string };
+  /**
+   * #40 DD-90 — INTERNAL: the bytes of a claimed guest draft, handed over by the
+   * claim. Honoured only as a real Uint8Array, which a JSON body never carries.
+   */
+  pdf_bytes?: Uint8Array;
   document_name: string;
   signers: Array<{
     email: string;
@@ -158,6 +165,11 @@ export interface ApiContext {
   allowedCreators?: string[];
   /** F-3.5 — operator override for the bundle-size ceiling (bytes). Default 15 MiB. */
   bundleSizeCeilingBytes?: number;
+  /** #40 DD-90 — use an editor upload once, as its owner (absent: pdf_upload is refused). */
+  consumeUpload?: (
+    owner: { kind: 'session'; email: string } | { kind: 'guest' },
+    ref: { upload_id: string; key: string; iv: string },
+  ) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; body: Record<string, unknown> }>;
   /**
    * F-3.7 — operator-config login-email domains allowed to create internal-test
    * envelopes (kysigned: `kychee.com`). A non-internal account requesting an
@@ -326,8 +338,10 @@ export function isValidExpiryDays(value: unknown): value is number {
 
 export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeRequest) {
   // Validate PDF input
-  if (!req.pdf_base64 && !req.pdf_url) {
-    return { status: 400, body: { error: 'Provide pdf_base64 or pdf_url', code: 'validation_pdf' } };
+  const claimedBytes = req.pdf_bytes instanceof Uint8Array ? req.pdf_bytes : undefined;
+  const uploadRef = req.pdf_upload && typeof req.pdf_upload === 'object' ? req.pdf_upload : undefined;
+  if (!req.pdf_base64 && !req.pdf_url && !uploadRef && !claimedBytes) {
+    return { status: 400, body: { error: 'Provide pdf_base64, pdf_url or pdf_upload', code: 'validation_pdf' } };
   }
   // F-005: `document_name` is REQUIRED and must be a non-empty string. A raw
   // API/agent client (bypassing the typed SPA) that omits it previously crashed
@@ -474,6 +488,18 @@ export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeR
   // `pdf_url` path fetches server-side here (the documented large-doc escape),
   // under the F-16.7 SSRF guard (resolved-host + no-redirect + time + size). A
   // blocked/failed fetch is a clean named 400, never a 500 or an internal echo.
+  if (!sourceBytes && claimedBytes) {
+    sourceBytes = claimedBytes; // #40 DD-90: a claimed guest draft's stored document
+  } else if (!sourceBytes && uploadRef) {
+    // #40 DD-90: an editor upload, used once, as the creator's own, only now that
+    // every gate has passed (a refused create never spends the upload).
+    if (!ctx.consumeUpload) {
+      return { status: 400, body: { error: 'pdf_upload is not available on this service', code: 'validation_pdf_upload' } };
+    }
+    const used = await ctx.consumeUpload({ kind: 'session', email: ctx.senderIdentity }, uploadRef);
+    if (!used.ok) return { status: used.status, body: used.body as never };
+    sourceBytes = used.bytes;
+  }
   if (!sourceBytes) {
     try {
       sourceBytes = await (ctx.fetchPdf ?? fetchPdfFromUrl)(req.pdf_url!);

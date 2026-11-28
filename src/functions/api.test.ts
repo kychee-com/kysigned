@@ -1859,3 +1859,64 @@ describe('#40 the preflight size probe is limited for callers without a session'
     assert.equal(res.status, 413);
   });
 });
+
+// ── #40 (spec 0.80.0 F-3.5a, plan 87.7, DD-90): the editor's upload routes ──
+describe('#40 POST /v1/uploads and /v1/uploads/:id/complete', () => {
+  function uploadsDeps(over: Partial<RequestDeps> = {}) {
+    const inserts: unknown[][] = [];
+    const pool = {
+      async query(text: string, values?: unknown[]) {
+        if (/INSERT INTO editor_uploads/.test(text)) inserts.push(values ?? []);
+        if (/count\(\*\)::int AS n FROM editor_uploads/.test(text)) return { rows: [{ n: 0 }], rowCount: 1 };
+        if (/FROM editor_uploads WHERE upload_id/.test(text)) {
+          const v = inserts.find((i) => i[0] === (values ?? [])[0]);
+          return v ? { rows: [{ upload_id: v[0], asset_key: v[1], owner_kind: v[2], owner_ref: v[3], byte_count: v[4], created_at: v[5], consumed_at: null }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    };
+    const assets = {
+      createUpload: async () => ({ upload_id: '00000000-0000-4000-8000-0000000000aa', parts: [{ part_number: 1, url: 'https://s3.test/p1', byte_start: 0, byte_end: 99 }] }),
+      completeUpload: async () => ({ status: 'completed' }),
+      getUpload: async () => ({ status: 'completed' }),
+      sign: async () => ({ signed_url: 'https://cdn.test/x' }),
+      delete: async () => ({}),
+    };
+    const deps = makeDeps({ editorUploads: { pool: pool as never, assets, fetch } , ...over } as Partial<RequestDeps>);
+    return { deps, inserts };
+  }
+
+  it('a guest opens an upload: 200 with the part URLs, recorded as a guest upload', async () => {
+    const { deps, inserts } = uploadsDeps();
+    const res = await handleRequest(req('POST', '/v1/uploads', { body: JSON.stringify({ size: 100 }) }), deps);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { upload_id: string; parts: unknown[] };
+    assert.equal(body.upload_id, '00000000-0000-4000-8000-0000000000aa');
+    assert.equal(body.parts.length, 1);
+    assert.equal(inserts[0]![2], 'guest');
+  });
+
+  it('a signed-in creator\'s upload is recorded as theirs', async () => {
+    const { deps, inserts } = uploadsDeps({ pool: validSessionPool() } as Partial<RequestDeps>);
+    const res = await handleRequest(
+      req('POST', '/v1/uploads', { headers: { cookie: `${SESSION_COOKIE}=${VALID_SESSION_ID}`, 'x-kysigned-csrf': '1' }, body: JSON.stringify({ size: 100 }) }),
+      deps,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(inserts[0]![2], 'session');
+  });
+
+  it('completing an upload answers its status', async () => {
+    const { deps } = uploadsDeps();
+    await handleRequest(req('POST', '/v1/uploads', { body: JSON.stringify({ size: 100 }) }), deps);
+    const res = await handleRequest(req('POST', '/v1/uploads/00000000-0000-4000-8000-0000000000aa/complete', { body: '{}' }), deps);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'completed' });
+  });
+
+  it('a service without file storage answers 404 not_found (fork posture)', async () => {
+    const res = await handleRequest(req('POST', '/v1/uploads', { body: JSON.stringify({ size: 100 }) }), makeDeps());
+    assert.equal(res.status, 404);
+  });
+});

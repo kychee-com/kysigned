@@ -71,6 +71,7 @@ import { getPdfBlob, storePdfBlob, deletePdfBlob } from '../db/pdfBlobs.js';
 import { createEncryptedStore, type AssetsPort, type EncryptedStore } from '../db/encryptedStore.js';
 import { createSizedBlobStore, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
 import { probePdfUrlSize } from '../api/pdfUrlSizeProbe.js';
+import { consumeUpload, EDITOR_UPLOAD_WINDOW_MS, type EditorUploadsCtx } from '../api/editorUploads.js';
 import { getSignatureArtifact } from '../db/signatureArtifacts.js';
 import { resolveSenderGate } from '../api/billingGate.js';
 import { DEFAULT_ENVELOPE_COST_USD_MICROS } from '../api/createGate.js';
@@ -295,6 +296,8 @@ export interface AppEnv {
   KYSIGNED_KEY_ARCHIVE_CACHE_MAX?: string;
   /** #40 F-3.5 — the record ceiling in bytes (a positive integer); absent = 50 MiB. */
   KYSIGNED_RECORD_CEILING_BYTES?: string;
+  /** #40 F-3.5a — a shorter editor-upload window (seconds) for internal-test accounts (F-3.7). */
+  KYSIGNED_TEST_UPLOAD_WINDOW_SECONDS?: string;
 }
 
 function csv(v: string | undefined): string[] | undefined {
@@ -387,6 +390,8 @@ export interface AppDeps {
   pdfUrlProbeOverallLimiter?: TelemetryLimiter;
   /** #40 F-3.5 — the operator record ceiling (bytes), for the preflight. */
   recordCeilingBytes?: number;
+  /** #40 DD-90 — the editor's encrypted uploads; absent without file storage. */
+  editorUploads?: EditorUploadsCtx;
 
   /** #146 — bounded readiness probes for GET /v1/health?deep=1 (db + signing mailbox). */
   healthChecks: () => { checkDb: () => Promise<void>; checkMailbox: () => Promise<void> };
@@ -559,6 +564,22 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     },
     ...(encryptedStore ? { encrypted: encryptedStore } : {}),
   });
+  // #40 DD-90 — editor uploads, only where file storage exists. Internal-test
+  // accounts (F-3.7) may get a shorter window so expiry can be tested.
+  const testUploadWindowRaw = env.KYSIGNED_TEST_UPLOAD_WINDOW_SECONDS?.trim() ?? '';
+  const testUploadWindowMs = /^[1-9][0-9]*$/.test(testUploadWindowRaw) ? Number(testUploadWindowRaw) * 1000 : undefined;
+  const testDomains = (csv(env.KYSIGNED_INTERNAL_TEST_DOMAINS) ?? []).map((d) => d.toLowerCase());
+  const editorUploads: EditorUploadsCtx | undefined = runtime.assets
+    ? {
+        pool,
+        assets: runtime.assets,
+        fetch: (input, init) => fetch(input, init),
+        windowMsFor: (owner) =>
+          testUploadWindowMs && owner.kind === 'session' && testDomains.includes(owner.email.split('@')[1]?.toLowerCase() ?? '')
+            ? testUploadWindowMs
+            : EDITOR_UPLOAD_WINDOW_MS,
+      }
+    : undefined;
   const getPdf = (key: string) => blobStore.getPdf(key);
   const storePdf = (key: string, data: Uint8Array) => blobStore.storePdf(key, data);
   const deletePdf = (key: string) => blobStore.deletePdf(key);
@@ -626,6 +647,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
   const apiContext = (creatorEmail: string): ApiContext => ({
     pool,
     ...(recordCeilingBytes ? { bundleSizeCeilingBytes: recordCeilingBytes } : {}),
+    ...(editorUploads ? { consumeUpload: (owner, ref) => consumeUpload(editorUploads, owner, ref) } : {}),
     signerDomainCheck, // F-3.9
     createRun: runtime.createRun,
     emitAppEvent: emitAppEventDep, // F-36
@@ -874,6 +896,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     storePdf,
     deletePdf,
     blobStore,
+    ...(editorUploads ? { editorUploads } : {}),
     probePdfUrlSize: (url: string) => probePdfUrlSize(url),
     ...(recordCeilingBytes ? { recordCeilingBytes } : {}),
     ...(encryptedStore ? { removeEncrypted: (key: string) => encryptedStore.remove(key) } : {}),

@@ -48,6 +48,8 @@ export interface RunHandlerDeps {
   pool: DbPool;
   /** #40 DD-88 — removes an encrypted object (key first); absent without file storage. */
   removeEncrypted?: (key: string) => Promise<void>;
+  /** #40 DD-90 — the editor uploads the sweep cleans (unused past 24 h). */
+  editorUploads?: import('../api/editorUploads.js').EditorUploadsCtx;
   distributeDeps: () => DistributeBundleDeps;
   inboundEmailCtx: () => InboundEmailCtx;
   reminderSendCtx: () => ReminderSendCtx;
@@ -398,7 +400,18 @@ export function buildRunHandlers(
       } catch (err) {
         console.error('pending-send sweep failed (retention_sweep continues):', err);
       }
-      return { ...swept, telemetry_pruned: telemetryPruned, pending_sends_swept: pendingSendsSwept };
+      // #40 DD-90: editor uploads unused past 24 h go (object, then row); same
+      // fail-open terms as the housekeeping above.
+      let uploadsSwept = 0;
+      if (deps.editorUploads) {
+        try {
+          const { sweepEditorUploads } = await import('../api/editorUploads.js');
+          uploadsSwept = await sweepEditorUploads(deps.editorUploads);
+        } catch (err) {
+          console.error('editor-upload sweep failed (retention_sweep continues):', err);
+        }
+      }
+      return { ...swept, telemetry_pruned: telemetryPruned, pending_sends_swept: pendingSendsSwept, uploads_swept: uploadsSwept };
     },
 
     /**

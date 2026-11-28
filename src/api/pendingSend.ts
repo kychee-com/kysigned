@@ -96,6 +96,14 @@ export interface PendingSendCtx {
    * uses (credit gate, allowlist, delivery — all unchanged).
    */
   createEnvelope(actorEmail: string, request: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+  /**
+   * #40 DD-90 — use a guest's editor upload once (a large document the browser
+   * encrypted and uploaded). Absent: a pdf_upload is refused.
+   */
+  consumeUpload?: (
+    owner: { kind: 'guest' },
+    ref: { upload_id: string; key: string; iv: string },
+  ) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; body: Record<string, unknown> }>;
 }
 
 /**
@@ -189,9 +197,10 @@ async function validateDraftBody(
 > {
   const documentName = typeof body.document_name === 'string' ? body.document_name.trim() : '';
   const pdfBase64 = typeof body.pdf_base64 === 'string' ? body.pdf_base64 : '';
+  const upload = body.pdf_upload && typeof body.pdf_upload === 'object' ? (body.pdf_upload as { upload_id: string; key: string; iv: string }) : null;
   const signers = readSigners(body.signers);
   const autoClose = body.auto_close !== false;
-  if (!documentName || !pdfBase64 || !signers || signers.length === 0) {
+  if (!documentName || (!pdfBase64 && !upload) || !signers || signers.length === 0) {
     return { ok: false, result: { status: 400, body: { error: 'A document, a name and at least one signer are required', code: 'validation_draft' } } };
   }
   const read = readSettings(body);
@@ -202,20 +211,34 @@ async function validateDraftBody(
   };
 
   let bytes: Uint8Array;
-  try {
-    bytes = decodePdfBase64(pdfBase64);
-  } catch {
-    return { ok: false, result: { status: 400, body: { error: 'The document could not be read', code: 'validation_pdf' } } };
-  }
-  if (isUploadTooLarge(bytes.byteLength)) {
-    return { ok: false, result: { status: 400, body: { error: uploadTooLargeMessage(bytes.byteLength), code: 'validation_pdf_size' } } };
+  if (upload) {
+    // #40 DD-90 — a large document the browser encrypted and uploaded; used once.
+    if (!ctx.consumeUpload) {
+      return { ok: false, result: { status: 400, body: { error: 'pdf_upload is not available on this service', code: 'validation_pdf_upload' } } };
+    }
+    const used = await ctx.consumeUpload({ kind: 'guest' }, upload);
+    if (!used.ok) return { ok: false, result: { status: used.status, body: used.body } };
+    bytes = used.bytes;
+  } else {
+    try {
+      bytes = decodePdfBase64(pdfBase64);
+    } catch {
+      return { ok: false, result: { status: 400, body: { error: 'The document could not be read', code: 'validation_pdf' } } };
+    }
+    if (isUploadTooLarge(bytes.byteLength)) {
+      return { ok: false, result: { status: 400, body: { error: uploadTooLargeMessage(bytes.byteLength), code: 'validation_pdf_size' } } };
+    }
   }
 
   // The same deterministic validation a guest Send already runs. Nothing is
   // stored until it passes, so an invalid draft never becomes a record.
+  // An uploaded document is sized from its bytes (it never travels as base64).
   const preflight = await handleCreatePreflight(
-    toCreateBody(documentName, signers, autoClose, pdfBase64, settings),
+    upload
+      ? { ...toCreateBody(documentName, signers, autoClose, '', settings), pdf_base64: undefined }
+      : toCreateBody(documentName, signers, autoClose, pdfBase64, settings),
     ctx.pool,
+    upload ? { documentBytes: bytes.byteLength } : {},
   );
   if (preflight.status !== 200) return { ok: false, result: { status: preflight.status, body: preflight.body as Record<string, unknown> } };
 
@@ -444,10 +467,16 @@ async function finishClaim(
     if (!bytes) throw new Error(`pending send ${id} lost its document`);
     result = await ctx.createEnvelope(
       record.boundEmail,
-      toCreateBody(record.documentName, record.signers, record.autoClose, Buffer.from(bytes).toString('base64'), {
-        ...(record.message !== undefined ? { message: record.message } : {}),
-        ...(record.expiryDays !== undefined ? { expiryDays: record.expiryDays } : {}),
-      }),
+      {
+        // #40 DD-90 — the stored document goes to the create as bytes, so a large
+        // guest draft is not held to the 3 MB inline (base64) cap.
+        ...toCreateBody(record.documentName, record.signers, record.autoClose, '', {
+          ...(record.message !== undefined ? { message: record.message } : {}),
+          ...(record.expiryDays !== undefined ? { expiryDays: record.expiryDays } : {}),
+        }),
+        pdf_base64: undefined,
+        pdf_bytes: bytes,
+      },
     );
   } catch (err) {
     // The claim is only worth holding if it produced an envelope. It did not, so

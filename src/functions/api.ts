@@ -37,6 +37,7 @@ import { handleTelemetryCollect } from '../api/telemetry.js';
 import { summarizeTelemetry } from '../db/telemetryEvents.js';
 import { deriveCountry, deriveDevice } from '../api/telemetryDerive.js';
 import { csrfOk, resolveSession } from '../api/auth/session.js';
+import { openUpload, completeUpload, consumeUpload, type UploadOwner } from '../api/editorUploads.js';
 import { resolveApiKey } from '../api/auth/apiKeyAuth.js';
 import { extractBearerKey } from '../api/auth/apiKeyAuth.js';
 import { isOperator } from '../api/auth/operator.js';
@@ -272,10 +273,26 @@ async function hasSession(deps: RequestDeps, req: Request, cookies: Record<strin
   return (await resolveSession(deps.pool, deps.sessionConfig, cookies)) !== null;
 }
 
+/** #40 DD-90 — who owns an upload: the caller's session or key, else a guest. */
+async function uploadOwner(deps: RequestDeps, req: Request, cookies: Record<string, string>): Promise<UploadOwner | Response> {
+  const authz = req.headers.get('authorization');
+  if (authz !== null && authz.trim() !== '') {
+    const key = await resolveApiKey(deps.pool, authz);
+    if (!key) return json({ error: 'Authentication required', code: 'auth_invalid_key' }, 401);
+    return { kind: 'session', email: key.email };
+  }
+  const actor = await resolveSession(deps.pool, deps.sessionConfig, cookies);
+  if (!actor) return { kind: 'guest' };
+  if (!csrfOk(req.method, req.headers)) return json({ error: 'CSRF check failed', code: 'csrf_failed' }, 403);
+  return { kind: 'session', email: actor.email };
+}
+
 function pendingSendCtx(deps: RequestDeps, sourceAddr: string | null = null): PendingSendCtx {
   const pool = deps.pool;
+  const uploads = deps.editorUploads;
   return {
     pool,
+    ...(uploads ? { consumeUpload: (owner: { kind: 'guest' }, ref: { upload_id: string; key: string; iv: string }) => consumeUpload(uploads, owner, ref) } : {}),
     ceremonyLimiter,
     sourceAddr,
     store: {
@@ -629,6 +646,19 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
     // ── F-40 — the pending send: the draft that outlives the composing tab ──
     // The first three are reachable without a session by design (the visitor
     // holding a draft does not have one yet); every bound is inside the handler.
+    // ── #40 DD-90 — the editor's encrypted large-document upload ──
+    case 'openUpload':
+    case 'completeUpload': {
+      const uploads = deps.editorUploads;
+      if (!uploads) return json({ error: 'Not found', code: 'not_found' }, 404);
+      const owner = await uploadOwner(deps, req, cookies);
+      if (owner instanceof Response) return owner;
+      const r =
+        name === 'openUpload'
+          ? await openUpload(uploads, owner, (await readJsonBody(req)) as { size?: unknown })
+          : await completeUpload(uploads, owner, params.id!);
+      return json(r.body, r.status);
+    }
     case 'createPendingSend': {
       const body = await readJsonBody(req);
       // F-41.6 — `ceremony: true` is the Google-gate write: same validation, no

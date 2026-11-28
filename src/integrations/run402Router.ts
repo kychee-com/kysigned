@@ -107,6 +107,11 @@ export const API_ROUTES: RouteDef[] = [
   // document, and it is session-authed: possession of the handle authorizes
   // nothing; the SESSION's address must match the draft's binding.
   { method: 'POST', pattern: '/v1/pending-send', name: 'createPendingSend', auth: 'public' },
+  // #40 DD-90 — a large document leaves the editor encrypted, straight to storage.
+  // PUBLIC: a guest uploads too (bounded by the global guest cap in the handler);
+  // a session or key, when present, makes the upload that creator's own.
+  { method: 'POST', pattern: '/v1/uploads', name: 'openUpload', auth: 'public' },
+  { method: 'POST', pattern: '/v1/uploads/:id/complete', name: 'completeUpload', auth: 'public' },
   { method: 'GET', pattern: '/v1/pending-send/:id', name: 'getPendingSend', auth: 'public' },
   { method: 'PATCH', pattern: '/v1/pending-send/:id', name: 'patchPendingSend', auth: 'public' },
   { method: 'POST', pattern: '/v1/pending-send/:id/claim', name: 'claimPendingSend', auth: 'session' },

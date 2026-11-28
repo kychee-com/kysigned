@@ -12,3 +12,21 @@ CREATE TABLE IF NOT EXISTS encrypted_objects (
   byte_count   BIGINT NOT NULL,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- DD-90: a large document the web editor encrypted in the browser and uploaded
+-- straight to run402 storage. kysigned never holds its key until the create or
+-- the guest's pending send names it; it is used once, by its owner (a creator's
+-- address, or any guest pending send for owner_kind 'guest'), within 24 hours
+-- (shorter for internal-test accounts); the hourly sweep removes unused ones.
+CREATE TABLE IF NOT EXISTS editor_uploads (
+  upload_id    TEXT PRIMARY KEY,
+  asset_key    TEXT NOT NULL,
+  owner_kind   TEXT NOT NULL CHECK (owner_kind IN ('session', 'guest')),
+  owner_ref    TEXT NOT NULL,
+  byte_count   BIGINT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  consumed_at  TIMESTAMPTZ
+);
+
+-- The guest cap counts live unused guest uploads; the sweep finds stale unused ones.
+CREATE INDEX IF NOT EXISTS editor_uploads_unused_idx ON editor_uploads (owner_kind, created_at) WHERE consumed_at IS NULL;
