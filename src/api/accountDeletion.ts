@@ -29,6 +29,12 @@ import { purgeEnvelopeBlobs } from '../pdf/blobPurge.js';
 
 export interface DeletionStorage {
   deletePdf(key: string): Promise<void>;
+  /**
+   * #40 F-9.10 — delete these envelopes' live linked records at once (with their
+   * links' addresses and the creator's download proofs); returns how many records.
+   * Absent on a fork without file storage.
+   */
+  deleteLinkedRecords?(envelopeIds: string[], creatorEmail: string): Promise<number>;
 }
 
 export interface DeletionReport {
@@ -36,6 +42,8 @@ export interface DeletionReport {
   signers_deleted: number;
   pdfs_deleted: number;
   pdf_delete_failures: number;
+  /** #40 — live linked records deleted with the account. */
+  linked_records_deleted: number;
   allowed_sender_rows_deleted: number;
   usage_rows_deleted: number;
 }
@@ -121,6 +129,10 @@ export async function deleteAccount(
     pdfFailures += r.failed;
   }
 
+  // Step 4c (#40 F-9.10): a live linked record of any of these envelopes goes at
+  // once; the parties' links then open the expired page.
+  const linkedRecordsDeleted = storage.deleteLinkedRecords ? await storage.deleteLinkedRecords(envIds, normalized) : 0;
+
   // Step 5: drop the allowlist row (if any).
   const allowResult = await pool.query(
     `DELETE FROM allowed_senders WHERE identity = $1 AND identity_type = $2`,
@@ -140,6 +152,7 @@ export async function deleteAccount(
     signers_deleted: signersDeleted,
     pdfs_deleted: pdfsDeleted,
     pdf_delete_failures: pdfFailures,
+    linked_records_deleted: linkedRecordsDeleted,
     allowed_sender_rows_deleted: allowDeleted,
     usage_rows_deleted: usageDeleted,
   };

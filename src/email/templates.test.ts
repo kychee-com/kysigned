@@ -737,3 +737,38 @@ describe('#171: creator- and signer-supplied values are escaped in every templat
     assert.ok(r.text.includes(EVIL), 'the plain-text part carries the exact value');
   });
 });
+
+// ── #40 (spec 0.80.0 F-9.10): the completion email for a record sent by link ──
+describe('#40 templates.completionLink', () => {
+  const vars = {
+    recipientName: '<b>Eve</b> & Co',
+    documentName: 'NDA <script>x</script>',
+    signerCount: 2,
+    role: 'signee' as const,
+    bundleFingerprint: 'f'.repeat(64),
+    verifyUrl: 'https://kysigned.com/verify',
+    downloadUrl: 'https://kysigned.com/record/TOKEN123',
+    recordBytes: 23_400_000,
+    expiresAt: new Date('2026-12-28T10:00:00.000Z'),
+    operatorDomain: 'kysigned.com',
+  };
+  it('escapes names in HTML, links the party\'s own record page, and states size, end (UTC), keep-your-copy and works-only-for-you', () => {
+    const t = templates.completionLink(vars);
+    assert.ok(!t.html.includes('<script>') && !t.html.includes('<b>Eve'));
+    assert.ok(t.html.includes('https://kysigned.com/record/TOKEN123'));
+    for (const body of [t.html, t.text]) {
+      assert.match(body, /23\.4 MB/);
+      assert.match(body, /2026-12-28 at 10:00 UTC/);
+      assert.match(body, /download it and keep it/i);
+      assert.match(body, /works only for you/i);
+    }
+  });
+  it('outbound copy carries no em-dash or en-dash (global writing rule)', () => {
+    const t = templates.completionLink({ ...vars, recipientName: 'Eve', documentName: 'NDA' });
+    for (const s of [t.subject, t.html, t.text]) assert.ok(!/[–—]/.test(s));
+  });
+  it('the creator\'s variant carries the dashboard link; a signer\'s does not', () => {
+    assert.ok(templates.completionLink({ ...vars, role: 'creator', dashboardLink: 'https://kysigned.com/dashboard/envelope/e1' }).html.includes('/dashboard/envelope/e1'));
+    assert.ok(!templates.completionLink(vars).html.includes('/dashboard/'));
+  });
+});

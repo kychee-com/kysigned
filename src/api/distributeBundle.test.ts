@@ -421,3 +421,96 @@ describe('statement gate wiring — F-32.10 (spec 0.71.0)', () => {
     assert.equal(sent.length, 2);
   });
 });
+
+// ── #40 (spec 0.80.0 F-9.1 / F-9.2 / F-9.10, plan 87.10, DD-92) ──────────────
+describe('#40 a record too large to email goes by a link per party', () => {
+  const COMPLETED = new Date(1700000000000);
+  const HOLD = 30 * 24 * 60 * 60 * 1000;
+  function fakeLinks(opts: { ceiling?: number } = {}) {
+    const minted = new Map<string, string[]>();
+    const sent = new Set<string>();
+    const stored: Array<{ envelopeId: string; size: number }> = [];
+    const scheduled: Array<{ envelopeId: string; at: Date }> = [];
+    let n = 0;
+    const ld: NonNullable<DistributeBundleDeps['linkDelivery']> = {
+      emailCeilingBytes: opts.ceiling ?? 10,
+      storeRecord: async (envelopeId, bytes) => { stored.push({ envelopeId, size: bytes.byteLength }); },
+      expiresAt: (env) => new Date(new Date(env.completed_at!).getTime() + HOLD),
+      sentEmails: async () => new Set(sent),
+      mintLink: async (_env, email) => { const t = `tok${++n}`; minted.set(email, [...(minted.get(email) ?? []), t]); return t; },
+      markLinkSent: async (_env, email) => { sent.add(email); },
+      scheduleExpiry: async (envelopeId, at) => { scheduled.push({ envelopeId, at }); },
+      recordBaseUrl: 'https://kysigned.com',
+    };
+    return { ld, minted, sent, stored, scheduled };
+  }
+  const seed = () => makePool({
+    senderEmail: 'carol@acme.com',
+    signers: [
+      { id: 's1', email: 'alice@x.com', name: 'Alice' },
+      { id: 's2', email: 'bob@y.com', name: 'Bob' },
+    ],
+  });
+
+  it('over the email ceiling: every party gets an email with NO attachment, their own link, the size and the end in UTC', async () => {
+    const { pool, envelopes, signers } = seed();
+    const { provider, sent } = fakeEmail();
+    const links = fakeLinks();
+    const r = await distributeEnvelopeBundle(pool, ENV, { ...deps({ emailProvider: provider }), linkDelivery: links.ld });
+    assert.equal(r.action, 'distributed');
+    assert.equal(sent.length, 3);
+    const end = new Date(COMPLETED.getTime() + HOLD);
+    for (const m of sent) {
+      assert.equal(m.attachments, undefined, `no attachment for ${m.to}`);
+      const own = links.minted.get(m.to)!;
+      assert.equal(own.length, 1);
+      assert.ok(m.html.includes(`https://kysigned.com/record/${own[0]}`), 'their own link');
+      assert.match(m.text, /UTC/);
+      assert.ok(m.text.includes(end.toISOString().slice(0, 10)), 'the end date');
+    }
+    const tokens = [...links.minted.values()].flat();
+    assert.equal(new Set(tokens).size, 3, 'each party has a different link');
+    assert.deepEqual(links.stored, [{ envelopeId: ENV, size: BUNDLE.byteLength }]);
+    assert.deepEqual(links.scheduled.map((s) => s.at.toISOString()), [end.toISOString()]);
+    assert.ok(envelopes[0].completion_distributed_at, 'marked distributed');
+    assert.ok(signers.every((s) => s.completion_email_provider_msg_id), 'signer delivery markers kept (F-9.3 retention of the other files)');
+  });
+
+  it('AC-320: within the email ceiling the record is attached as before and no link is minted', async () => {
+    const { pool } = seed();
+    const { provider, sent } = fakeEmail();
+    const links = fakeLinks({ ceiling: 1_000_000 });
+    await distributeEnvelopeBundle(pool, ENV, { ...deps({ emailProvider: provider }), linkDelivery: links.ld });
+    assert.equal(sent.length, 3);
+    for (const m of sent) {
+      assert.equal(m.attachments?.length, 1);
+      assert.ok(!/\/record\//.test(m.html));
+    }
+    assert.equal(links.minted.size, 0);
+    assert.equal(links.stored.length, 0);
+    assert.equal(links.scheduled.length, 0);
+  });
+
+  it('a partial send, then the retry: already-emailed parties keep their links, the rest get one, the record and the expiry are not duplicated', async () => {
+    const { pool } = seed();
+    const first = fakeEmail('bob@y.com');
+    const links = fakeLinks();
+    const r1 = await distributeEnvelopeBundle(pool, ENV, { ...deps({ emailProvider: first.provider }), linkDelivery: links.ld });
+    assert.equal(r1.action, 'partial');
+    const aliceTok = links.minted.get('alice@x.com')![0];
+    const second = fakeEmail();
+    const r2 = await distributeEnvelopeBundle(pool, ENV, { ...deps({ emailProvider: second.provider }), linkDelivery: links.ld });
+    assert.equal(r2.action, 'distributed');
+    assert.deepEqual(second.sent.map((m) => m.to), ['bob@y.com'], 'only the party not yet emailed');
+    assert.deepEqual(links.minted.get('alice@x.com'), [aliceTok], 'alice keeps her link');
+    assert.equal(links.minted.get('bob@y.com')!.length, 2, 'bob gets a fresh one (his first never went out)');
+    assert.equal(links.scheduled.length, 1, 'one deletion run (scheduled once the send completes)');
+  });
+
+  it('a fork without file storage (no linkDelivery) attaches even an oversized record', async () => {
+    const { pool } = seed();
+    const { provider, sent } = fakeEmail();
+    await distributeEnvelopeBundle(pool, ENV, deps({ emailProvider: provider }));
+    assert.ok(sent.every((m) => m.attachments?.length === 1));
+  });
+});

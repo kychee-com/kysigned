@@ -452,6 +452,64 @@ export const templates = {
     };
   },
 
+  /**
+   * #40 (F-9.10) — completion for a record too large to email: no attachment;
+   * the party's OWN download link, the record's size, when the link stops
+   * working (UTC), the keep-your-copy statement, and that the link works only for
+   * them (they confirm their email address to download).
+   */
+  completionLink(vars: {
+    recipientName: string;
+    documentName: string;
+    signerCount: number;
+    role: 'creator' | 'signee';
+    bundleFingerprint: string;
+    verifyUrl: string;
+    downloadUrl: string;
+    recordBytes: number;
+    expiresAt: Date;
+    dashboardLink?: string;
+    operatorDomain: string;
+  }) {
+    const mb = (vars.recordBytes / 1_000_000).toFixed(1);
+    const iso = vars.expiresAt.toISOString();
+    const until = `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;
+    const dashboardRow = vars.role === 'creator' && vars.dashboardLink
+      ? `<table cellpadding="0" cellspacing="0" style="margin:0 0 18px;"><tr><td width="300" align="center" style="width:300px;border:1px solid #1a1a2e;border-radius:6px;padding:13px 20px;text-align:center;"><a href="${vars.dashboardLink}" style="color:#1a1a2e;text-decoration:none;font-weight:600;font-size:14px;">Manage on your dashboard</a></td></tr></table>`
+      : '';
+    const dashboardText = vars.role === 'creator' && vars.dashboardLink ? `\nManage on your dashboard: ${vars.dashboardLink}` : '';
+    return {
+      subject: `"${vars.documentName}" is signed and complete`,
+      html: wrap(`Signed and complete`, `
+        <p style="margin:0 0 15px;">Hi ${escapeHtml(vars.recipientName)},</p>
+        <p style="margin:0 0 15px;">All <strong>${vars.signerCount} signer${vars.signerCount === 1 ? '' : 's'}</strong> have signed <strong>"${escapeHtml(vars.documentName)}"</strong>.</p>
+        <p style="margin:0 0 15px;">The signing record is ${mb} MB, too large to attach to an email, so it is waiting for you to download.</p>
+        <table cellpadding="0" cellspacing="0" style="margin:18px 0;">
+        <tr><td width="300" align="center" style="width:300px;background:#1a1a2e;border:1px solid #1a1a2e;border-radius:6px;padding:13px 20px;text-align:center;">
+        <a href="${vars.downloadUrl}" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:16px;">Download your signing record</a>
+        </td></tr>
+        </table>
+        <p style="margin:0 0 15px;"><strong>Download it and keep it.</strong> This link works until <strong>${until}</strong>. After that kysigned deletes the record and cannot send it again, so the file you download is your proof.</p>
+        <p style="margin:0 0 15px;font-size:13px;color:#444;">This link works only for you: you will be asked to confirm your email address before the download starts.</p>
+        ${dashboardRow}
+        <table style="margin:0 0 4px;font-size:13px;width:100%;">
+        <tr><td style="padding:5px 0;color:#666;">Verify anytime:</td><td style="padding:5px 0;"><a href="${vars.verifyUrl}" style="color:#1a1a2e;">${vars.verifyUrl}</a></td></tr>
+        </table>
+        <p style="margin:6px 0 2px;font-size:12px;color:#666;">Verification code:</p>
+        <p style="margin:0;font-family:monospace;font-size:11px;color:#444;word-break:break-all;">${vars.bundleFingerprint}</p>
+      `),
+      text: textWrap(
+        `Hi ${vars.recipientName},\n\nAll ${vars.signerCount} signer${vars.signerCount === 1 ? '' : 's'} have signed "${vars.documentName}".\n\n` +
+        `The signing record is ${mb} MB, too large to attach to an email, so it is waiting for you to download:\n${vars.downloadUrl}\n\n` +
+        `Download it and keep it. This link works until ${until}. After that kysigned deletes the record and cannot send it again, so the file you download is your proof.\n\n` +
+        `This link works only for you: you will be asked to confirm your email address before the download starts.\n\n` +
+        `Verify anytime: ${vars.verifyUrl}${dashboardText}\n\nVerification code:\n${vars.bundleFingerprint}`
+      ),
+      from: `notifications@${vars.operatorDomain}`,
+      replyTo: `info@${vars.operatorDomain}`,
+    };
+  },
+
   voidNotification(vars: { signerName: string; senderName: string; documentName: string; operatorDomain: string }) {
     return {
       subject: `"${vars.documentName}" has been voided`,

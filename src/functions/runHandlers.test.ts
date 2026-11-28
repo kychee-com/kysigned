@@ -654,3 +654,28 @@ describe('runHandlers — webhook_deliver (F-30.3)', () => {
     await assert.rejects(() => handlers.webhook_deliver({}), PermanentRunError);
   });
 });
+
+describe('runHandlers — record_expire (#40 F-9.10, plan 87.10, DD-92)', () => {
+  it('expires the envelope\'s linked record at the end of its hold', async () => {
+    const h = createInboundRepliesMemoryPool();
+    const seen: string[] = [];
+    const handlers = buildRunHandlers({ ...depsWith(h.pool), expireLinkedRecord: async (id: string) => { seen.push(id); return true; } } as RunHandlerDeps);
+    const out = await handlers.record_expire({ envelope_id: 'env-9' });
+    assert.deepEqual(seen, ['env-9']);
+    assert.equal(out.action, 'expired');
+  });
+
+  it('a second run (or one the sweep beat) is a no-op', async () => {
+    const h = createInboundRepliesMemoryPool();
+    const handlers = buildRunHandlers({ ...depsWith(h.pool), expireLinkedRecord: async () => false } as RunHandlerDeps);
+    assert.equal((await handlers.record_expire({ envelope_id: 'env-9' })).action, 'already_gone');
+  });
+
+  it('missing envelope_id → PermanentRunError; no expiry wired → skipped', async () => {
+    const h = createInboundRepliesMemoryPool();
+    const wired = buildRunHandlers({ ...depsWith(h.pool), expireLinkedRecord: async () => true } as RunHandlerDeps);
+    await assert.rejects(() => wired.record_expire({}), PermanentRunError);
+    const bare = buildRunHandlers(depsWith(h.pool));
+    assert.equal((await bare.record_expire({ envelope_id: 'env-9' })).action, 'skipped');
+  });
+});

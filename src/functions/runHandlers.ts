@@ -48,6 +48,10 @@ export interface RunHandlerDeps {
   pool: DbPool;
   /** #40 DD-88 — removes an encrypted object (key first); absent without file storage. */
   removeEncrypted?: (key: string) => Promise<void>;
+  /** #40 DD-92 — delete an envelope's linked record now (false when already gone). */
+  expireLinkedRecord?: (envelopeId: string) => Promise<boolean>;
+  /** #40 DD-92 — the sweep's backstop: expire every record past its end. */
+  sweepLinkedRecords?: (now: Date) => Promise<number>;
   /** #40 DD-90 — the editor uploads the sweep cleans (unused past 24 h). */
   editorUploads?: import('../api/editorUploads.js').EditorUploadsCtx;
   distributeDeps: () => DistributeBundleDeps;
@@ -345,6 +349,14 @@ export function buildRunHandlers(
      * daily retention_sweep owns the 7-day / 30-day tail. Idempotent: already-purged
      * or gone → terminal no-op.
      */
+    // #40 F-9.10 (DD-92) — the linked record's end of hold, at that instant.
+    record_expire: async (payload) => {
+      if (!deps.expireLinkedRecord) return { action: 'skipped' };
+      const envelopeId = typeof payload.envelope_id === 'string' ? payload.envelope_id : '';
+      if (!envelopeId) throw new PermanentRunError('record_expire: payload.envelope_id is required');
+      return { action: (await deps.expireLinkedRecord(envelopeId)) ? 'expired' : 'already_gone', envelope_id: envelopeId };
+    },
+
     completion_retention: async (payload) => {
       const envelopeId = typeof payload.envelopeId === 'string' ? payload.envelopeId : '';
       const attempt = typeof payload.attempt === 'number' ? payload.attempt : 1;
@@ -402,6 +414,15 @@ export function buildRunHandlers(
       }
       // #40 DD-90: editor uploads unused past 24 h go (object, then row); same
       // fail-open terms as the housekeeping above.
+      // #40 DD-92: any linked record the end-of-hold run missed.
+      let recordsExpired = 0;
+      if (deps.sweepLinkedRecords) {
+        try {
+          recordsExpired = await deps.sweepLinkedRecords(new Date());
+        } catch (err) {
+          console.error('linked-record sweep failed (retention_sweep continues):', err);
+        }
+      }
       let uploadsSwept = 0;
       if (deps.editorUploads) {
         try {
@@ -411,7 +432,7 @@ export function buildRunHandlers(
           console.error('editor-upload sweep failed (retention_sweep continues):', err);
         }
       }
-      return { ...swept, telemetry_pruned: telemetryPruned, pending_sends_swept: pendingSendsSwept, uploads_swept: uploadsSwept };
+      return { ...swept, telemetry_pruned: telemetryPruned, pending_sends_swept: pendingSendsSwept, uploads_swept: uploadsSwept, records_expired: recordsExpired };
     },
 
     /**

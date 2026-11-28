@@ -71,6 +71,18 @@ import { getPdfBlob, storePdfBlob, deletePdfBlob } from '../db/pdfBlobs.js';
 import { createEncryptedStore, type AssetsPort, type EncryptedStore } from '../db/encryptedStore.js';
 import { createSizedBlobStore, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
 import { probePdfUrlSize } from '../api/pdfUrlSizeProbe.js';
+import { SIZE_GUARD_DEFAULTS } from '../api/sizeGuard.js';
+import {
+  storeLinkedRecord,
+  sentLinkEmails,
+  mintRecordLink,
+  markRecordLinkSent,
+  expireLinkedRecord,
+  sweepExpiredRecords,
+  deleteLinkedRecordsForAccount,
+} from '../db/linkedRecords.js';
+import type { LinkDelivery } from '../api/distributeBundle.js';
+import type { DeletionStorage } from '../api/accountDeletion.js';
 import { consumeUpload, EDITOR_UPLOAD_WINDOW_MS, type EditorUploadsCtx } from '../api/editorUploads.js';
 import { getSignatureArtifact } from '../db/signatureArtifacts.js';
 import { resolveSenderGate } from '../api/billingGate.js';
@@ -298,6 +310,8 @@ export interface AppEnv {
   KYSIGNED_RECORD_CEILING_BYTES?: string;
   /** #40 F-3.5a — a shorter editor-upload window (seconds) for internal-test accounts (F-3.7). */
   KYSIGNED_TEST_UPLOAD_WINDOW_SECONDS?: string;
+  /** #40 F-9.10 — a shorter record hold (seconds) for internal-test envelopes (F-3.7). */
+  KYSIGNED_TEST_RECORD_HOLD_SECONDS?: string;
 }
 
 function csv(v: string | undefined): string[] | undefined {
@@ -392,6 +406,12 @@ export interface AppDeps {
   recordCeilingBytes?: number;
   /** #40 DD-90 — the editor's encrypted uploads; absent without file storage. */
   editorUploads?: EditorUploadsCtx;
+  /** #40 DD-92 — delete a linked record now; absent without file storage. */
+  expireLinkedRecord?: (envelopeId: string) => Promise<boolean>;
+  /** #40 DD-92 — the sweep backstop for linked records. */
+  sweepLinkedRecords?: (now: Date) => Promise<number>;
+  /** #40 — the storage account deletion uses (documents, and linked records where file storage exists). */
+  accountDeletionStorage: () => DeletionStorage;
 
   /** #146 — bounded readiness probes for GET /v1/health?deep=1 (db + signing mailbox). */
   healthChecks: () => { checkDb: () => Promise<void>; checkMailbox: () => Promise<void> };
@@ -578,6 +598,25 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
           testUploadWindowMs && owner.kind === 'session' && testDomains.includes(owner.email.split('@')[1]?.toLowerCase() ?? '')
             ? testUploadWindowMs
             : EDITOR_UPLOAD_WINDOW_MS,
+      }
+    : undefined;
+  // #40 F-9.10 (DD-92) — delivery by link, only where file storage exists.
+  const RECORD_HOLD_MS = 30 * 24 * 60 * 60 * 1000;
+  const testHoldRaw = env.KYSIGNED_TEST_RECORD_HOLD_SECONDS?.trim() ?? '';
+  const testHoldMs = /^[1-9][0-9]*$/.test(testHoldRaw) ? Number(testHoldRaw) * 1000 : undefined;
+  const linkDelivery: LinkDelivery | undefined = encryptedStore
+    ? {
+        emailCeilingBytes: SIZE_GUARD_DEFAULTS.emailCeilingBytes,
+        storeRecord: (id, bytes, filename, expiresAt) => storeLinkedRecord(pool, encryptedStore, id, bytes, filename, expiresAt),
+        expiresAt: (envelope) =>
+          new Date(new Date(envelope.completed_at ?? Date.now()).getTime() + (envelope.internal_test && testHoldMs ? testHoldMs : RECORD_HOLD_MS)),
+        sentEmails: (id) => sentLinkEmails(pool, id),
+        mintLink: (id, email, role) => mintRecordLink(pool, id, email, role),
+        markLinkSent: (id, email) => markRecordLinkSent(pool, id, email),
+        scheduleExpiry: async (id, at) => {
+          await runtime.createRun({ eventType: 'record_expire', idempotencyKey: `${id}:record-expire`, payload: { envelope_id: id }, runAt: at.toISOString() });
+        },
+        recordBaseUrl: baseUrl,
       }
     : undefined;
   const getPdf = (key: string) => blobStore.getPdf(key);
@@ -856,6 +895,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     verifierBaseUrl: baseUrl,
     dashboardBaseUrl: baseUrl,
     prepareBundle,
+    ...(linkDelivery ? { linkDelivery } : {}), // #40 F-9.10
     // F-9.3 / F-013 — schedule the ephemeral-retention run when the bundle is distributed.
     createRun: runtime.createRun,
     emitAppEvent: emitAppEventDep, // F-36 envelope_completed
@@ -896,6 +936,18 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     storePdf,
     deletePdf,
     blobStore,
+    ...(encryptedStore
+      ? {
+          expireLinkedRecord: (id: string) => expireLinkedRecord(pool, encryptedStore, id, new Date()),
+          sweepLinkedRecords: (now: Date) => sweepExpiredRecords(pool, encryptedStore, now),
+        }
+      : {}),
+    accountDeletionStorage: (): DeletionStorage => ({
+      deletePdf,
+      ...(encryptedStore
+        ? { deleteLinkedRecords: (ids: string[], email: string) => deleteLinkedRecordsForAccount(pool, encryptedStore, ids, email, new Date()) }
+        : {}),
+    }),
     ...(editorUploads ? { editorUploads } : {}),
     probePdfUrlSize: (url: string) => probePdfUrlSize(url),
     ...(recordCeilingBytes ? { recordCeilingBytes } : {}),

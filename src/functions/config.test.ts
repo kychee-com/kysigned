@@ -387,3 +387,48 @@ describe('#40 F-3.5 the record ceiling is operator config (plan 87.5, DD-91)', (
     }
   });
 });
+
+describe('#40 F-9.10 delivery by link is wired where file storage exists (plan 87.10, DD-92)', () => {
+  function withAssets(env: AppEnv = baseEnv) {
+    const runs: unknown[] = [];
+    const runtime = fakeRuntime();
+    (runtime as unknown as { assets: unknown }).assets = {
+      createUpload: async () => ({ upload_id: 'u', parts: [] }),
+      completeUpload: async () => ({ status: 'completed' }),
+      getUpload: async () => ({ status: 'completed' }),
+      sign: async () => ({ signed_url: 'https://cdn.test/x' }),
+      delete: async () => ({}),
+    };
+    (runtime as unknown as { createRun: unknown }).createRun = async (o: unknown) => { runs.push(o); return { runId: 'r', deduplicated: false }; };
+    return { deps: buildAppDeps(env, runtime), runs };
+  }
+  const completed = new Date('2026-11-28T10:00:00.000Z');
+
+  it('the link port: 15 MiB ceiling, a 30-day end, the record page origin, and record_expire scheduled at the end', async () => {
+    const { deps, runs } = withAssets();
+    const ld = deps.distributeDeps().linkDelivery!;
+    assert.equal(ld.emailCeilingBytes, 15 * 1024 * 1024);
+    const end = ld.expiresAt({ id: 'e1', completed_at: completed, internal_test: false } as never);
+    assert.equal(end.toISOString(), new Date(completed.getTime() + 30 * 86_400_000).toISOString());
+    assert.equal(ld.recordBaseUrl, 'https://kysigned.com');
+    await ld.scheduleExpiry('e1', end);
+    assert.deepEqual(runs, [{ eventType: 'record_expire', idempotencyKey: 'e1:record-expire', payload: { envelope_id: 'e1' }, runAt: end.toISOString() }]);
+    assert.equal(typeof deps.expireLinkedRecord, 'function');
+    assert.equal(typeof deps.sweepLinkedRecords, 'function');
+    assert.equal(typeof deps.accountDeletionStorage().deleteLinkedRecords, 'function');
+  });
+
+  it('an internal-test envelope uses the operator\'s short hold (KYSIGNED_TEST_RECORD_HOLD_SECONDS); others keep 30 days', () => {
+    const { deps } = withAssets({ ...baseEnv, KYSIGNED_TEST_RECORD_HOLD_SECONDS: '120' });
+    const ld = deps.distributeDeps().linkDelivery!;
+    assert.equal(ld.expiresAt({ id: 'e', completed_at: completed, internal_test: true } as never).getTime(), completed.getTime() + 120_000);
+    assert.equal(ld.expiresAt({ id: 'e', completed_at: completed, internal_test: false } as never).getTime(), completed.getTime() + 30 * 86_400_000);
+  });
+
+  it('without file storage: no link port (every record is attached), no record expiry', () => {
+    const deps = buildAppDeps(baseEnv, fakeRuntime());
+    assert.equal(deps.distributeDeps().linkDelivery, undefined);
+    assert.equal(deps.expireLinkedRecord, undefined);
+    assert.equal(deps.accountDeletionStorage().deleteLinkedRecords, undefined);
+  });
+});

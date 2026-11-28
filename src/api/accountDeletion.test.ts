@@ -254,3 +254,25 @@ describe('verifyDeletion — DPA Section 11', () => {
     assert.equal(result.allowed_sender_rows_remaining, 1);
   });
 });
+
+// ── #40 (spec 0.80.0 F-9.10, plan 87.10, DD-89): a live linked record goes at once ──
+describe('#40 account deletion removes linked records', () => {
+  it('passes the creator\'s envelope ids and address to deleteLinkedRecords, and reports the count', async () => {
+    const state = makeState();
+    state.envelopes = [
+      { id: 'e1', sender_email: 'alice@t.com', document_hash: 'ha', pdf_storage_key: null, pdf_deleted_at: null },
+      { id: 'e2', sender_email: 'alice@t.com', document_hash: 'hb', pdf_storage_key: null, pdf_deleted_at: new Date() },
+    ] as never;
+    const calls: unknown[] = [];
+    const storage = { ...createStorage(), deleteLinkedRecords: async (ids: string[], email: string) => { calls.push([ids, email]); return 1; } };
+    const report = await deleteAccount(createMockPool(state), storage, 'email', 'Alice@T.com');
+    assert.deepEqual(calls, [[['e1', 'e2'], 'alice@t.com']]);
+    assert.equal(report.linked_records_deleted, 1);
+  });
+
+  it('without the hook (a fork without file storage) nothing changes', async () => {
+    const state = makeState();
+    const report = await deleteAccount(createMockPool(state), createStorage(), 'email', 'alice@t.com');
+    assert.equal(report.linked_records_deleted, 0);
+  });
+});

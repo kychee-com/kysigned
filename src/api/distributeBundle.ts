@@ -46,7 +46,31 @@ export interface PreparedBundle {
   fingerprint: string;
 }
 
+/**
+ * #40 (F-9.1 / F-9.2 / F-9.10, DD-92) — delivery by link for a record too large to
+ * email. Absent on a fork without file storage: every record is attached.
+ */
+export interface LinkDelivery {
+  /** A record larger than this (its ACTUAL size, F-9.2) goes by link. */
+  emailCeilingBytes: number;
+  /** Store the record encrypted, once per envelope (a retry reuses it). */
+  storeRecord(envelopeId: string, bytes: Uint8Array, filename: string, expiresAt: Date): Promise<void>;
+  /** When the hold ends: completion + 30 days (shorter for internal-test envelopes). */
+  expiresAt(envelope: Envelope): Date;
+  /** The parties whose link email already went out (kept on a retry). */
+  sentEmails(envelopeId: string): Promise<Set<string>>;
+  /** Mint (or replace, for a party not yet emailed) a party's link; returns the token. */
+  mintLink(envelopeId: string, email: string, role: 'creator' | 'signee'): Promise<string>;
+  markLinkSent(envelopeId: string, email: string): Promise<void>;
+  /** Schedule the deletion run at the end of the hold (idempotent). */
+  scheduleExpiry(envelopeId: string, at: Date): Promise<void>;
+  /** Origin of the record page (<origin>/record/<token>). */
+  recordBaseUrl: string;
+}
+
 export interface DistributeBundleDeps {
+  /** #40 — delivery by link for a record over the email ceiling. */
+  linkDelivery?: LinkDelivery;
   emailProvider: EmailProvider;
   operatorDomain: string;
   /** Verifier apex (e.g. `https://kysigned.com`) — the email's verify URL. */
@@ -168,6 +192,18 @@ export async function distributeEnvelopeBundle(
 
   const recipients = buildRecipients(completed, signers);
   const verifyUrl = `${deps.verifierBaseUrl.replace(/\/+$/, '')}/verify`;
+
+  // #40 F-9.10 — too large to email (its actual size, F-9.2): store it once,
+  // encrypted, and send each party their own link instead of an attachment.
+  const ld = deps.linkDelivery;
+  const byLink = ld !== undefined && prepared.bytes.byteLength > ld.emailCeilingBytes;
+  let linkSent = new Set<string>();
+  let expiresAt: Date | null = null;
+  if (byLink) {
+    expiresAt = ld.expiresAt(completed);
+    await ld.storeRecord(envelopeId, prepared.bytes, bundleFilename(completed.document_name), expiresAt);
+    linkSent = await ld.sentEmails(envelopeId);
+  }
   const attachment: NonNullable<EmailMessage['attachments']>[number] = {
     filename: bundleFilename(completed.document_name),
     content: prepared.bytes,
@@ -177,8 +213,37 @@ export async function distributeEnvelopeBundle(
   let sent = 0;
   let allOk = true;
   for (const r of recipients) {
-    if (r.alreadySent) {
+    if (byLink ? linkSent.has(r.email.toLowerCase()) : r.alreadySent) {
       sent += 1; // counted as delivered on a prior pass — don't re-send
+      continue;
+    }
+    const dashboardLink =
+      r.role === 'creator'
+        ? `${deps.dashboardBaseUrl.replace(/\/+$/, '')}/dashboard/envelope/${envelopeId}`
+        : undefined;
+    if (byLink) {
+      const token = await ld!.mintLink(envelopeId, r.email.toLowerCase(), r.role);
+      const tl = templates.completionLink({
+        recipientName: r.name,
+        documentName: completed.document_name,
+        signerCount: signers.length,
+        role: r.role,
+        bundleFingerprint: prepared.fingerprint,
+        verifyUrl,
+        downloadUrl: `${ld!.recordBaseUrl.replace(/\/+$/, '')}/record/${token}`,
+        recordBytes: prepared.bytes.byteLength,
+        expiresAt: expiresAt!,
+        ...(dashboardLink ? { dashboardLink } : {}),
+        operatorDomain: deps.operatorDomain,
+      });
+      try {
+        const { messageId } = await deps.emailProvider.send({ to: r.email, subject: tl.subject, html: tl.html, text: tl.text, from: tl.from, replyTo: tl.replyTo });
+        await ld!.markLinkSent(envelopeId, r.email.toLowerCase());
+        if (r.signerId) await markCompletionEmailSent(pool, r.signerId, messageId);
+        sent += 1;
+      } catch {
+        allOk = false;
+      }
       continue;
     }
     const t = templates.completion({
@@ -214,6 +279,9 @@ export async function distributeEnvelopeBundle(
 
   if (allOk) {
     await markCompletionDistributed(pool, envelopeId);
+    // #40 F-9.10 — the record is deleted at the end of its hold (a durable run at
+    // that instant; every link also checks the time itself, so there is no gap).
+    if (byLink) await ld!.scheduleExpiry(envelopeId, expiresAt!);
     // F-9.3 / F-013 — the bundle is now in every party's inbox; start the
     // ephemeral-retention chain so the stored document + covers are deleted once
     // delivery is confirmed (or at the 30-day cap). Best-effort — the daily
