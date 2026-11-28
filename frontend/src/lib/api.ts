@@ -225,4 +225,6 @@ export interface SigningInfo {
   completed_at: string | null
   /** Exact mailbox address for signer forwards when provided by the deployment. */
   signing_email?: string
+  /** #40 DD-95 — this signer's PDF is stored encrypted: it comes back as a URL + key. */
+  document_encrypted?: boolean
 }

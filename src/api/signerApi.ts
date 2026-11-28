@@ -29,6 +29,8 @@ export interface SigningInfo {
   pdf_deleted_at: string | null;
   completed_at: string | null;
   signing_email?: string;
+  /** #40 DD-95 — this signer's PDF is stored encrypted: fetch it as a URL + key. */
+  document_encrypted?: boolean;
 }
 
 export interface SignerApiCtx {
@@ -40,6 +42,8 @@ export interface SignerApiCtx {
    * over 3 MB); null when not stored that way. Absent: always bytes, as before.
    */
   signedDownload?: (key: string, ttlSeconds: number) => Promise<{ url: string; keyB64: string; nonceB64: string; byteCount: number } | null>;
+  /** #40 DD-95 — whether a key is stored encrypted (for the review page to know). */
+  isEncrypted?: (key: string) => Promise<boolean>;
   /** Exact mailbox address the signer should forward the signing email to. */
   signingEmail?: string;
 }
@@ -75,6 +79,9 @@ export async function handleSignerInfo(
       pdf_deleted_at: envelope.pdf_deleted_at ? envelope.pdf_deleted_at.toISOString() : null,
       completed_at: envelope.completed_at ? envelope.completed_at.toISOString() : null,
       ...(ctx.signingEmail ? { signing_email: ctx.signingEmail } : {}),
+      ...(ctx.isEncrypted && (await ctx.isEncrypted(`envelopes/${envelope.document_hash}/signer-${token}.pdf`))
+        ? { document_encrypted: true }
+        : {}),
     },
   };
 }

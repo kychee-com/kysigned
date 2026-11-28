@@ -164,3 +164,20 @@ describe('#40 DD-95 a large document is reviewed by signed URL + key (plan 87.12
     assert.equal(r.download, undefined);
   });
 });
+
+describe('#40 DD-95 the review page learns a document is stored encrypted (plan 87.12b)', () => {
+  it('signer info carries document_encrypted: true when this signer\'s copy is stored encrypted', async () => {
+    const asked: string[] = [];
+    const r = await handleSignerInfo(
+      { pool: fakePool({ signer: SIGNER, env: envelope({ document_hash: 'abc' }) }), isEncrypted: async (k: string) => { asked.push(k); return true; } },
+      'env1', 'tok9',
+    );
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { document_encrypted?: boolean }).document_encrypted, true);
+    assert.deepEqual(asked, ['envelopes/abc/signer-tok9.pdf']);
+  });
+  it('absent otherwise (a small document, or no file storage)', async () => {
+    const r = await handleSignerInfo({ pool: fakePool({ signer: SIGNER, env: envelope() }) }, 'env1', 'tok9');
+    assert.equal((r.body as { document_encrypted?: boolean }).document_encrypted, undefined);
+  });
+});

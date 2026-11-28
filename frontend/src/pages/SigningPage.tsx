@@ -20,6 +20,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { apiGet, type SigningInfo } from '../lib/api'
+import { fetchAndDecrypt, saveFile, type EncryptedDownload } from '../lib/largeDocuments'
+
+/**
+ * #40 DD-95 — the review route answers a large (encrypted) document with a URL +
+ * key as JSON instead of the PDF itself: decrypt it here. Small documents come
+ * back as the PDF bytes, exactly as before.
+ */
+async function loadReviewPdf(pdfUrl: string): Promise<Uint8Array> {
+  const res = await fetch(pdfUrl)
+  if (!res.ok) throw new Error(`pdf ${res.status}`)
+  if ((res.headers.get('content-type') ?? '').includes('application/json')) {
+    return fetchAndDecrypt((await res.json()) as EncryptedDownload)
+  }
+  return new Uint8Array(await res.arrayBuffer())
+}
 
 type Step = 'loading' | 'review' | 'already-signed' | 'expired' | 'pdf-deleted' | 'error'
 type PreviewState = 'loading' | 'ready' | 'error'
@@ -52,6 +67,20 @@ export function SigningPage() {
   const { envelopeId, token } = useParams<{ envelopeId: string; token: string }>()
   const [step, setStep] = useState<Step>('loading')
   const [info, setInfo] = useState<SigningInfo | null>(null)
+
+  // #40 DD-95 — open or save a large (encrypted) document after decrypting it here.
+  const openLargeDocument = async (how: 'open' | 'save') => {
+    const pdfUrl = `${import.meta.env.VITE_API_BASE || ''}/v1/envelope/${envelopeId}/${token}/pdf`
+    const opened = how === 'open' ? window.open('', '_blank') : null
+    const bytes = await loadReviewPdf(pdfUrl)
+    if (how === 'save') {
+      saveFile(bytes, `${info?.document_name || 'document'}.pdf`)
+      return
+    }
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }))
+    if (opened) opened.location.href = url
+    else window.location.href = url
+  }
   const [error, setError] = useState('')
   const [previewState, setPreviewState] = useState<PreviewState>('loading')
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
@@ -99,9 +128,7 @@ export function SigningPage() {
     void (async () => {
       try {
         const pdfUrl = `${import.meta.env.VITE_API_BASE || ''}/v1/envelope/${envelopeId}/${token}/pdf`
-        const res = await fetch(pdfUrl)
-        if (!res.ok) throw new Error(`pdf ${res.status}`)
-        const bytes = new Uint8Array(await res.arrayBuffer())
+        const bytes = await loadReviewPdf(pdfUrl)
         if (cancelled) return
         const pdfjs = await loadPdfjs()
         if (cancelled) return
@@ -287,6 +314,25 @@ export function SigningPage() {
       <div className="mb-6">
         <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
           <h2 className="text-base font-medium">Document</h2>
+          {info?.document_encrypted ? (
+          // #40 DD-95 — a large document: decrypt here, then open or save it.
+          <div className="flex items-center gap-4 text-sm">
+            <button
+              type="button"
+              onClick={() => void openLargeDocument('open')}
+              className="text-blue-600 hover:underline flex items-center min-h-[44px] md:min-h-0"
+            >
+              Open full screen &#8599;
+            </button>
+            <button
+              type="button"
+              onClick={() => void openLargeDocument('save')}
+              className="text-blue-600 hover:underline flex items-center min-h-[44px] md:min-h-0"
+            >
+              Download PDF &#8595;
+            </button>
+          </div>
+          ) : (
           <div className="flex items-center gap-4 text-sm">
             <a
               href={`${import.meta.env.VITE_API_BASE || ''}/v1/envelope/${envelopeId}/${token}/pdf`}
@@ -304,6 +350,7 @@ export function SigningPage() {
               Download PDF &#8595;
             </a>
           </div>
+          )}
         </div>
         {/* Desktop-only inline canvas preview (populated imperatively by the render
             effect). On phones the native viewer is unreliable (iOS traps on the cover;
@@ -339,6 +386,17 @@ export function SigningPage() {
             </p>
           )}
         </div>
+        {info?.document_encrypted ? (
+        <button
+          type="button"
+          data-testid="mobile-open-doc"
+          onClick={() => void openLargeDocument('open')}
+          className="md:hidden flex flex-col items-center justify-center gap-1 w-full py-10 px-4 border border-gray-300 rounded-lg bg-gray-50 text-center"
+        >
+          <span className="text-base font-medium text-blue-600">Open the document &#8599;</span>
+          <span className="text-xs text-gray-500">Opens the full PDF in your browser</span>
+        </button>
+        ) : (
         <a
           data-testid="mobile-open-doc"
           href={`${import.meta.env.VITE_API_BASE || ''}/v1/envelope/${envelopeId}/${token}/pdf`}
@@ -349,6 +407,7 @@ export function SigningPage() {
           <span className="text-base font-medium text-blue-600">Open the document &#8599;</span>
           <span className="text-xs text-gray-500">Opens the full PDF in your browser</span>
         </a>
+        )}
       </div>
 
       {/* Document details — F-5.4 / AC-12: NO hash is shown for the signer to

@@ -786,7 +786,9 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     pool,
     getPdf,
     signingEmail,
-    ...(encryptedStore ? { signedDownload: (key: string, ttl: number) => blobStore.signedDownload(key, ttl) } : {}), // #40 DD-95
+    ...(encryptedStore
+      ? { signedDownload: (key: string, ttl: number) => blobStore.signedDownload(key, ttl), isEncrypted: (key: string) => blobStore.isEncrypted(key) }
+      : {}), // #40 DD-95
   });
 
   // ── cron dep builders ───────────────────────────────────────────────────────

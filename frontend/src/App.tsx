@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Routes, Route, useLocation } from 'react-router-dom'
 import { SigningPage } from './pages/SigningPage'
+import { RecordPage, RecordConfirmPage } from './pages/RecordPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { EnvelopeDetailPage } from './pages/EnvelopeDetailPage'
 import { CreateEnvelopePage } from './pages/CreateEnvelopePage'
@@ -69,6 +70,9 @@ export function App() {
               GH#20). */}
           <Route path="/" element={<HomeRoute />} />
           <Route path="/review/:envelopeId/:token" element={<SigningPage />} />
+          {/* #40 F-9.10 — a signing record too large to email, and its email confirmation. */}
+          <Route path="/record/:token" element={<RecordPage />} />
+          <Route path="/record-confirm/:token" element={<RecordConfirmPage />} />
           <Route path="/sign/:envelopeId/:token" element={<SigningPage />} />
           {/* Evidence-bundle verifier (F-10.1 / AC-27): drag-drop a bundle PDF,
               verified entirely client-side by the WebCrypto engine. Public — no

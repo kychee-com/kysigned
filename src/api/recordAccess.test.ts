@@ -233,3 +233,11 @@ describe('#40 the record API and the download proof (plan 87.11, DD-93)', () => 
     assert.ok(![m.subject, m.html, m.text].some((x) => /[–—]/.test(x)));
   });
 });
+
+describe('#40 the emailed confirm link brings the person back to their record (plan 87.12)', () => {
+  it('the confirm URL carries ?r=<the record link> so the page can continue to the download', async () => {
+    const s = setup();
+    await requestConfirmation(s.ctx, TOKEN_A, 'b');
+    assert.match(s.sent[0]!.text, new RegExp(`/record-confirm/[A-Za-z0-9_-]{43}\\?r=${TOKEN_A}`));
+  });
+});

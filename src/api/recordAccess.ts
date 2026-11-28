@@ -136,7 +136,8 @@ export async function requestConfirmation(ctx: RecordAccessCtx, token: string, b
   });
   const t = templates.recordConfirmation({
     code,
-    confirmUrl: `${ctx.baseUrl.replace(/\/+$/, '')}/record-confirm/${confirmToken}`,
+    // ?r= brings the person back to their own record after the Confirm press.
+    confirmUrl: `${ctx.baseUrl.replace(/\/+$/, '')}/record-confirm/${confirmToken}?r=${encodeURIComponent(token)}`,
     minutes: CODE_TTL_MS / 60_000,
     operatorDomain: ctx.operatorDomain,
   });

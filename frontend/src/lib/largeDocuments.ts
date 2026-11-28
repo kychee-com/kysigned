@@ -115,3 +115,35 @@ export async function putPart(url: string, body: Uint8Array): Promise<void> {
   const res = await fetch(url, { method: 'PUT', body: body as BodyInit })
   if (!res.ok) throw new Error(`upload part failed (${res.status})`)
 }
+
+/** What the server hands a proven browser (DD-93 / DD-95): a short-lived URL plus the key. */
+export interface EncryptedDownload {
+  url: string
+  key: string
+  iv: string
+  size_bytes?: number
+  filename?: string
+}
+
+/** Fetch the ciphertext (no credentials: a signed CDN URL) and decrypt it here. */
+export async function fetchAndDecrypt(dl: EncryptedDownload, onProgress?: (fraction: number) => void): Promise<Uint8Array> {
+  const res = await fetch(dl.url, { credentials: 'omit' })
+  if (!res.ok) throw new Error(`download failed (${res.status})`)
+  const ct = new Uint8Array(await res.arrayBuffer())
+  onProgress?.(1)
+  const pt = await decryptBytes(ct, dl.key, dl.iv)
+  if (dl.size_bytes !== undefined && pt.byteLength !== dl.size_bytes) throw new Error('the downloaded file is incomplete')
+  return pt
+}
+
+/** Save bytes as a file the person keeps (the record, or a document). */
+export function saveFile(bytes: Uint8Array, filename: string): void {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}
