@@ -220,11 +220,18 @@ function paymentRequiredResult(
   origin: string,
   lead: string,
   signerWarnings?: unknown,
+  completionDelivery?: unknown,
 ): CallToolResult {
   // F-3.9 (#113) — the free preflight's per-signer domain warnings, so an agent
   // sees a dead or throwaway domain BEFORE it pays. Kept out of the
   // PaymentRequired object (x402 clients read that verbatim).
   const warnings = Array.isArray(signerWarnings) && signerWarnings.length > 0 ? signerWarnings : null;
+  // #40 (F-3.5, AC-316) — how the finished record will be delivered, from the same
+  // free preflight: attachment, download_link, or unknown (size not reported).
+  const delivery = typeof completionDelivery === 'string' && completionDelivery !== '' ? completionDelivery : null;
+  const facts = warnings || delivery
+    ? { ...(delivery ? { completion_delivery: delivery } : {}), ...(warnings ? { signer_warnings: warnings } : {}) }
+    : null;
   const prose = [
     `${lead} Price: ${priceLine(pr)}.`,
     'This tool pays from your own wallet over x402: an x402-capable MCP client signs the payment and calls again with it attached (_meta "x402/payment").',
@@ -237,12 +244,15 @@ function paymentRequiredResult(
     ...(warnings
       ? ['Before you pay: the preflight found signer_warnings (see the last item): a signer address may not receive the request, or may stop working. Sending is still allowed.']
       : []),
+    ...(delivery === 'download_link'
+      ? ['The signed record will be too large to email: each party, the creator included, gets a private download link and confirms their email address to download it (completion_delivery, see the last item).']
+      : []),
   ].join('\n');
   return {
     content: [
       { type: 'text', text: JSON.stringify(pr) },
       { type: 'text', text: prose },
-      ...(warnings ? [{ type: 'text' as const, text: JSON.stringify({ signer_warnings: warnings }, null, 2) }] : []),
+      ...(facts ? [{ type: 'text' as const, text: JSON.stringify(facts, null, 2) }] : []),
     ],
     structuredContent: pr as unknown as Record<string, unknown>,
     isError: true,
@@ -321,6 +331,7 @@ export async function handlePaidCreate(
         origin,
         'Payment required; nothing has been charged yet.',
         preBody?.['signer_warnings'],
+        preBody?.['completion_delivery'],
       );
     } catch (err) {
       if (err instanceof X402RouteError && err.kind === 'not_priced') return x402NotEnabled(origin, err.message);

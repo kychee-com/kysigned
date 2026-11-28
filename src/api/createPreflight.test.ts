@@ -117,7 +117,8 @@ describe('preflight spending-intent replay lookup (AC-144)', () => {
     const { pool } = poolWith(undefined);
     const r = await handleCreatePreflight({ ...OK, idempotency_key: 'intent-2' }, pool as never);
     assert.equal(r.status, 200);
-    assert.deepEqual(r.body, { ok: true, already_created: false });
+    // #40: the preflight also states completion_delivery (AC-316).
+    assert.deepEqual(r.body, { ok: true, completion_delivery: 'attachment', already_created: false });
   });
 
   it('an in-flight or non-201 row is NOT replayable → already_created:false', async () => {
@@ -268,5 +269,76 @@ describe('F-3.9 — the preflight carries signer_warnings (AC-312)', () => {
     assert.equal(r.status, 400);
     assert.equal('signer_warnings' in (r.body as object), false);
     assert.equal(calls.length, 0);
+  });
+});
+
+// ── #40 (spec 0.80.0 F-3.5 / F-16.7, plan 87.5, DD-91) ────────────────────────
+describe('#40 the preflight states completion_delivery (AC-316) and the size refusals', () => {
+  const signersN = (n: number) => Array.from({ length: n }, (_, i) => ({ email: `s${i}@example.com`, name: `S${i}` }));
+  const URL_BODY = { document_name: 'NDA', signers: signersN(1), pdf_url: 'https://docs.example.com/a.pdf' };
+
+  it('pdf_base64: a small envelope → completion_delivery "attachment"', async () => {
+    const r = await handleCreatePreflight({ ...OK });
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { completion_delivery?: string }).completion_delivery, 'attachment');
+  });
+
+  it('pdf_url: the size the host reports drives the answer, the document is never fetched', async () => {
+    const seen: string[] = [];
+    const r = await handleCreatePreflight({ ...URL_BODY, signers: signersN(8) }, undefined, {
+      probePdfUrlSize: async (u) => { seen.push(u); return 3_000_000; },
+    });
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { completion_delivery?: string }).completion_delivery, 'download_link');
+    assert.deepEqual(seen, ['https://docs.example.com/a.pdf']);
+  });
+
+  it('pdf_url: a host that reports no size → "unknown"', async () => {
+    const r = await handleCreatePreflight(URL_BODY, undefined, { probePdfUrlSize: async () => null });
+    assert.equal((r.body as { completion_delivery?: string }).completion_delivery, 'unknown');
+  });
+
+  it('pdf_url: no probe allowed (over the limiter, or none wired) → "unknown", no request made', async () => {
+    const r = await handleCreatePreflight(URL_BODY);
+    assert.equal(r.status, 200);
+    assert.equal((r.body as { completion_delivery?: string }).completion_delivery, 'unknown');
+  });
+
+  it('pdf_url: a guard refusal is the create\'s named 400 (validation_pdf_url)', async () => {
+    const { PdfUrlError } = await import('../pdf/hash.js');
+    const r = await handleCreatePreflight(URL_BODY, undefined, {
+      probePdfUrlSize: async () => { throw new PdfUrlError('pdf_url host is not reachable from the service'); },
+    });
+    assert.equal(r.status, 400);
+    assert.equal((r.body as { code: string }).code, 'validation_pdf_url');
+  });
+
+  it('pdf_url: an http:// URL is refused before any probe', async () => {
+    let probed = false;
+    const r = await handleCreatePreflight({ ...URL_BODY, pdf_url: 'http://docs.example.com/a.pdf' }, undefined, {
+      probePdfUrlSize: async () => { probed = true; return 1; },
+    });
+    assert.equal(r.status, 400);
+    assert.equal((r.body as { code: string }).code, 'validation_pdf_url');
+    assert.equal(probed, false);
+  });
+
+  it('pdf_url: a reported 15,800,000-byte document → the 413 naming the document ceiling', async () => {
+    const r = await handleCreatePreflight(URL_BODY, undefined, { probePdfUrlSize: async () => 15_800_000 });
+    assert.equal(r.status, 413);
+    const b = r.body as Record<string, unknown>;
+    assert.equal(b.code, 'rate_size_document');
+    assert.equal(b.limit, 'document');
+    assert.equal(b.document_bytes, 15_800_000);
+  });
+
+  it('pdf_url: 3,000,000 bytes with 12 signers → the 413 naming the record ceiling, and the operator ceiling applies', async () => {
+    const r = await handleCreatePreflight({ ...URL_BODY, signers: signersN(12) }, undefined, { probePdfUrlSize: async () => 3_000_000 });
+    assert.equal(r.status, 413);
+    assert.equal((r.body as { code: string }).code, 'rate_size_bundle');
+    const lower = await handleCreatePreflight({ ...URL_BODY, signers: signersN(2) }, undefined, {
+      probePdfUrlSize: async () => 3_000_000, bundleSizeCeilingBytes: 5_000_000,
+    });
+    assert.equal(lower.status, 413);
   });
 });

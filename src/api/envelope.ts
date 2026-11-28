@@ -498,7 +498,10 @@ export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeR
       status: 413,
       body: {
         error: sizeRejectionMessage(sizeEst),
-        code: 'rate_size_bundle',
+        // #40 (F-3.5): the document ceiling (each signer's PDF must fit an email)
+        // and the record ceiling are two refusals with their own codes.
+        code: sizeEst.limit === 'document' ? 'rate_size_document' : 'rate_size_bundle',
+        limit: sizeEst.limit,
         document_bytes: sizeEst.documentBytes,
         signer_count: sizeEst.signerCount,
         estimated_bundle_bytes: sizeEst.estimatedBundleBytes,
@@ -874,6 +877,9 @@ export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeR
       // Per-signer send outcome (2026-06-21). `undeliverable`/`failed` let the UI
       // warn the creator instead of a misleading all-green "sent" banner.
       delivery: { sent: sent.length, undeliverable, failed },
+      // #40 (F-3.5, AC-316): how the finished record will be delivered, from the
+      // same estimate the size guard ran.
+      completion_delivery: sizeEst.completionDelivery,
       // F-30.3 — the webhook signing secret, shown EXACTLY ONCE (AC-138).
       ...(callbackSecret ? { callback_secret: callbackSecret } : {}),
       ...(suggestion ? { suggestion } : {}),

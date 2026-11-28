@@ -70,6 +70,7 @@ import {
 import { getPdfBlob, storePdfBlob, deletePdfBlob } from '../db/pdfBlobs.js';
 import { createEncryptedStore, type AssetsPort, type EncryptedStore } from '../db/encryptedStore.js';
 import { createSizedBlobStore, type SizedBlobStore } from '../pdf/sizedBlobStore.js';
+import { probePdfUrlSize } from '../api/pdfUrlSizeProbe.js';
 import { getSignatureArtifact } from '../db/signatureArtifacts.js';
 import { resolveSenderGate } from '../api/billingGate.js';
 import { DEFAULT_ENVELOPE_COST_USD_MICROS } from '../api/createGate.js';
@@ -292,6 +293,8 @@ export interface AppEnv {
   KYSIGNED_TEST_RESET_PATTERN?: string;
   /** F-10.8a `[both]` (#102) — the most `(domain, selector)` answers the key-archive proxy remembers; a positive whole number, anything else (or unset) = 10000. */
   KYSIGNED_KEY_ARCHIVE_CACHE_MAX?: string;
+  /** #40 F-3.5 — the record ceiling in bytes (a positive integer); absent = 50 MiB. */
+  KYSIGNED_RECORD_CEILING_BYTES?: string;
 }
 
 function csv(v: string | undefined): string[] | undefined {
@@ -377,6 +380,13 @@ export interface AppDeps {
   domainCheckLimiter?: TelemetryLimiter;
   /** F-3.9 — the overall per-instance cap across all sources (tests inject a small one). */
   domainCheckOverallLimiter?: TelemetryLimiter;
+  /** #40 DD-91 — the preflight's header-only pdf_url size probe (absent: always 'unknown'). */
+  probePdfUrlSize?: (url: string) => Promise<number | null>;
+  /** #40 DD-91 — test seams for the probe's per-source and per-instance limits. */
+  pdfUrlProbeLimiter?: TelemetryLimiter;
+  pdfUrlProbeOverallLimiter?: TelemetryLimiter;
+  /** #40 F-3.5 — the operator record ceiling (bytes), for the preflight. */
+  recordCeilingBytes?: number;
 
   /** #146 — bounded readiness probes for GET /v1/health?deep=1 (db + signing mailbox). */
   healthChecks: () => { checkDb: () => Promise<void>; checkMailbox: () => Promise<void> };
@@ -610,8 +620,12 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
   const signerDomainCheck = createSignerDomainChecker(domainCheckDeps);
   const checkDomain = (domain: string) => checkOneDomain(domain, domainCheckDeps);
 
+  // #40 F-3.5 — operator record ceiling; only a positive whole number counts.
+  const recordCeilingRaw = env.KYSIGNED_RECORD_CEILING_BYTES?.trim() ?? '';
+  const recordCeilingBytes = /^[1-9][0-9]*$/.test(recordCeilingRaw) ? Number(recordCeilingRaw) : undefined;
   const apiContext = (creatorEmail: string): ApiContext => ({
     pool,
+    ...(recordCeilingBytes ? { bundleSizeCeilingBytes: recordCeilingBytes } : {}),
     signerDomainCheck, // F-3.9
     createRun: runtime.createRun,
     emitAppEvent: emitAppEventDep, // F-36
@@ -860,6 +874,8 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
     storePdf,
     deletePdf,
     blobStore,
+    probePdfUrlSize: (url: string) => probePdfUrlSize(url),
+    ...(recordCeilingBytes ? { recordCeilingBytes } : {}),
     ...(encryptedStore ? { removeEncrypted: (key: string) => encryptedStore.remove(key) } : {}),
     fetchRawMime,
     createRun: runtime.createRun,

@@ -18,6 +18,9 @@ import { decodePdfBase64 } from '../pdf/hash.js';
 import { isPdfParseable } from '../pdf/validate.js';
 import type { DbPool } from '../db/pool.js';
 import type { SignerDomainChecker } from './signerDomainCheck.js';
+import { estimateBundleSize, sizeRejectionMessage } from './sizeGuard.js';
+import { validatePublicHttpsUrl } from '../net/urlGuard.js';
+import { PdfUrlError } from '../pdf/hash.js';
 
 export interface PreflightResult {
   status: number;
@@ -29,6 +32,14 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export interface PreflightOpts {
   /** F-3.9 — the signer-domain check; absent (or the caller over its limit) = no check. */
   signerDomainCheck?: SignerDomainChecker;
+  /**
+   * #40 DD-91 — the pdf_url size probe (header-only, SSRF-guarded). Absent when
+   * none is wired or a caller without a session is over its limit: the answer is
+   * then 'unknown'.
+   */
+  probePdfUrlSize?: (url: string) => Promise<number | null>;
+  /** #40 F-3.5 — the operator record ceiling (bytes); absent = the 50 MiB default. */
+  bundleSizeCeilingBytes?: number;
 }
 
 export async function handleCreatePreflight(
@@ -94,6 +105,7 @@ export async function handleCreatePreflight(
 
   // For an inline PDF, run the same size + parseability guards (cheap, deterministic).
   // pdf_url is fetched server-side by the real create (SSRF-guarded) — not validated here.
+  let documentBytes: number | null = null;
   if (typeof body['pdf_base64'] === 'string' && body['pdf_base64']) {
     let bytes: Uint8Array;
     try {
@@ -107,6 +119,45 @@ export async function handleCreatePreflight(
     if (!(await isPdfParseable(bytes))) {
       return { status: 400, body: { code: 'validation_pdf', error: 'pdf_base64 is not a parseable PDF.' } };
     }
+    documentBytes = bytes.length;
+  } else if (typeof body['pdf_url'] === 'string' && body['pdf_url']) {
+    // #40 DD-91 / F-16.7 — the create's literal guard first (no request), then a
+    // header-only size probe when one is allowed; the document is never fetched.
+    const pdfUrl = body['pdf_url'];
+    const verdict = validatePublicHttpsUrl(pdfUrl);
+    if (!verdict.ok) {
+      return { status: 400, body: { code: 'validation_pdf_url', error: `pdf_url ${verdict.reason}` } };
+    }
+    if (opts.probePdfUrlSize) {
+      try {
+        documentBytes = await opts.probePdfUrlSize(pdfUrl);
+      } catch (e) {
+        if (e instanceof PdfUrlError) return { status: 400, body: { code: 'validation_pdf_url', error: e.message } };
+        throw e;
+      }
+    }
+  }
+
+  // #40 F-3.5 — the same two ceilings and the same 413 as the create, and how the
+  // record will be delivered (AC-316); 'unknown' when the size cannot be learned.
+  let completionDelivery: 'attachment' | 'download_link' | 'unknown' = 'unknown';
+  if (documentBytes !== null) {
+    const est = estimateBundleSize(documentBytes, signers.length, opts.bundleSizeCeilingBytes ? { ceilingBytes: opts.bundleSizeCeilingBytes } : {});
+    if (!est.ok) {
+      return {
+        status: 413,
+        body: {
+          code: est.limit === 'document' ? 'rate_size_document' : 'rate_size_bundle',
+          error: sizeRejectionMessage(est),
+          limit: est.limit,
+          document_bytes: est.documentBytes,
+          signer_count: est.signerCount,
+          estimated_bundle_bytes: est.estimatedBundleBytes,
+          ceiling_bytes: est.ceilingBytes,
+        },
+      };
+    }
+    completionDelivery = est.completionDelivery;
   }
 
   // With an intent key, say explicitly that no envelope exists for it yet —
@@ -125,6 +176,7 @@ export async function handleCreatePreflight(
     status: 200,
     body: {
       ok: true,
+      completion_delivery: completionDelivery,
       ...(intentKey ? { already_created: false } : {}),
       ...(signerWarnings.length > 0 ? { signer_warnings: signerWarnings } : {}),
     },

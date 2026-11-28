@@ -347,6 +347,61 @@ describe('Envelope API — from spec acceptance criteria', () => {
       assert.ok(result.body.document_hash); // SHA-256 computed
     });
 
+    // ── #40 (spec 0.80.0, plan 87.5, DD-91): two ceilings and completion_delivery ──
+    describe('#40 the two ceilings and completion_delivery on create', () => {
+      const ctxWith = (bytes: Uint8Array) => ({
+        pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: '0xSender',
+        fetchPdf: async () => bytes,
+      });
+      const signersN = (n: number) => Array.from({ length: n }, (_, i) => ({ email: `s${i}@example.com`, name: `S${i}` }));
+
+      it('a small envelope is created with completion_delivery "attachment"', async () => {
+        const result = await handleCreateEnvelope(
+          { pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: '0xSender' },
+          { document_name: 'NDA', pdf_base64: TEST_FIXTURE_PDF_B64, signers: signersN(2) },
+        );
+        assert.equal(result.status, 201);
+        assert.equal((result.body as { completion_delivery?: string }).completion_delivery, 'attachment');
+      });
+
+      it('AC-314: a ~3,000,000-byte pdf_url document with 8 signers is accepted, completion_delivery "download_link"', async () => {
+        const { PDFDocument } = await import('pdf-lib');
+        const doc = await PDFDocument.create();
+        doc.addPage([612, 792]);
+        await doc.attach((await import('node:crypto')).randomBytes(2_990_000), 'pad.bin', { mimeType: 'application/octet-stream' }); // incompressible
+        const bytes = await doc.save();
+        assert.ok(bytes.length > 2_900_000 && bytes.length < 3_100_000, `fixture ${bytes.length}`);
+        const result = await handleCreateEnvelope(ctxWith(bytes), { document_name: 'Big', pdf_url: 'https://docs.example.com/big.pdf', signers: signersN(8) });
+        assert.equal(result.status, 201);
+        assert.equal((result.body as { completion_delivery?: string }).completion_delivery, 'download_link');
+      });
+
+      it('AC-314: a 15,800,000-byte pdf_url document gets the 413 naming the document ceiling (not the fetch 400)', async () => {
+        const before = db.envelopes.length;
+        const result = await handleCreateEnvelope(ctxWith(new Uint8Array(15_800_000)), { document_name: 'Huge', pdf_url: 'https://docs.example.com/huge.pdf', signers: signersN(1) });
+        assert.equal(result.status, 413);
+        const b = result.body as Record<string, unknown>;
+        assert.equal(b.code, 'rate_size_document');
+        assert.equal(b.limit, 'document');
+        assert.equal(b.document_bytes, 15_800_000);
+        assert.equal(b.signer_count, 1);
+        assert.equal(typeof b.estimated_bundle_bytes, 'number');
+        assert.equal(b.ceiling_bytes, 15 * 1024 * 1024);
+        assert.match(String(b.error), /15\.0 MB email limit/);
+        assert.equal(db.envelopes.length, before);
+      });
+
+      it('AC-323: 3,000,000 bytes with 12 signers gets the 413 naming the record ceiling', async () => {
+        const result = await handleCreateEnvelope(ctxWith(new Uint8Array(3_000_000)), { document_name: 'Many', pdf_url: 'https://docs.example.com/m.pdf', signers: signersN(12) });
+        assert.equal(result.status, 413);
+        const b = result.body as Record<string, unknown>;
+        assert.equal(b.code, 'rate_size_bundle');
+        assert.equal(b.limit, 'record');
+        assert.equal(b.ceiling_bytes, 50 * 1024 * 1024);
+        assert.match(String(b.error), /50\.0 MB limit/);
+      });
+    });
+
     // F-017 (system-test Cycle 14): a fetched/decoded blob that is NOT a valid PDF
     // must be a clean, taxonomy-coded 400 — never the uncoded 500 that pdf-lib's
     // PDFDocument.load throws deep in per-signer assembly. NOT an SSRF case.

@@ -1730,7 +1730,8 @@ describe('GET /v1/signer-domain-check — F-3.9 (DD-87)', () => {
       deps,
     );
     assert.equal(pf.status, 200);
-    assert.deepEqual(await pf.json(), { ok: true });
+    // #40: no size probe is wired in these deps, so the pdf_url answer is 'unknown'.
+    assert.deepEqual(await pf.json(), { ok: true, completion_delivery: 'unknown' });
     assert.equal(hosts.length, looked);
     // A different last hop has its own bucket.
     assert.deepEqual(await (await ask('3.3.3.3, 198.51.100.1')).json(), { warnings: ['cannot_receive'] });
@@ -1763,6 +1764,7 @@ describe('POST /v1/envelope/preflight — F-3.9 signer_warnings (AC-312)', () =>
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       ok: true,
+      completion_delivery: 'unknown', // #40: no size probe wired in these deps
       signer_warnings: [{ email: 'someone@bare.test', warnings: ['cannot_receive'] }],
     });
   });
@@ -1804,5 +1806,56 @@ describe('F-3.9 — an overall cap the forwarded header cannot get around', () =
     const hostsAfterCap = hosts.length;
     await handleRequest(req('GET', '/v1/signer-domain-check?domain=bare.test', { headers: { 'x-forwarded-for': '10.9.9.9' } }), deps);
     assert.equal(hosts.length, hostsAfterCap, 'over the cap the resolver is never called');
+  });
+});
+
+
+// ── #40 (spec 0.80.0 F-3.5 / F-16.7, plan 87.5, DD-91): the preflight's pdf_url size probe ──
+describe('#40 the preflight size probe is limited for callers without a session', () => {
+  const ask = (deps: RequestDeps, xff: string, headers: Record<string, string> = {}) =>
+    handleRequest(req('POST', '/v1/envelope/preflight', { headers: { 'x-forwarded-for': xff, ...headers }, body: JSON.stringify(PREFLIGHT_BODY) }), deps);
+
+  it('under the limit the probe answers; the per-source limit (31st) and the overall cap (301st) give unknown and probe nothing', async () => {
+    let probes = 0;
+    const deps = makeDeps({
+      probePdfUrlSize: async () => { probes++; return 1_000_000; },
+      pdfUrlProbeLimiter: createTelemetryLimiter({ maxPostsPerWindow: 30, windowMs: 60_000 }),
+      pdfUrlProbeOverallLimiter: createTelemetryLimiter({ maxPostsPerWindow: 300, windowMs: 60_000 }),
+    } as Partial<RequestDeps>);
+    for (let i = 0; i < 30; i++) {
+      const body = (await (await ask(deps, '9.9.9.9, 203.0.113.7')).json()) as { completion_delivery: string };
+      assert.equal(body.completion_delivery, 'attachment');
+    }
+    assert.equal(probes, 30);
+    const over = (await (await ask(deps, '1.1.1.1, 203.0.113.7')).json()) as { completion_delivery: string };
+    assert.equal(over.completion_delivery, 'unknown', 'the 31st from one source');
+    assert.equal(probes, 30);
+    // Other sources go on until the instance-wide cap.
+    for (let i = 0; i < 270; i++) await ask(deps, `198.51.${Math.floor(i / 250)}.${i % 250}`);
+    assert.equal(probes, 300);
+    const capped = (await (await ask(deps, '192.0.2.200')).json()) as { completion_delivery: string };
+    assert.equal(capped.completion_delivery, 'unknown', 'the 301st on this instance');
+    assert.equal(probes, 300);
+  });
+
+  it('a caller WITH a session is never limited', async () => {
+    let probes = 0;
+    const deps = makeDeps({
+      pool: validSessionPool(),
+      probePdfUrlSize: async () => { probes++; return 1_000_000; },
+      pdfUrlProbeLimiter: createTelemetryLimiter({ maxPostsPerWindow: 1, windowMs: 60_000 }),
+      pdfUrlProbeOverallLimiter: createTelemetryLimiter({ maxPostsPerWindow: 1, windowMs: 60_000 }),
+    } as Partial<RequestDeps>);
+    for (let i = 0; i < 3; i++) {
+      const body = (await (await ask(deps, '9.9.9.9', { cookie: `${SESSION_COOKIE}=${VALID_SESSION_ID}` })).json()) as { completion_delivery: string };
+      assert.equal(body.completion_delivery, 'attachment');
+    }
+    assert.equal(probes, 3);
+  });
+
+  it('the operator record ceiling reaches the preflight', async () => {
+    const deps = makeDeps({ probePdfUrlSize: async () => 3_000_000, recordCeilingBytes: 4_000_000 } as Partial<RequestDeps>);
+    const res = await ask(deps, '9.9.9.9');
+    assert.equal(res.status, 413);
   });
 });

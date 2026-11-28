@@ -376,3 +376,14 @@ describe('#40 DD-89 the document seam is wired by size (plan 87.4)', () => {
     assert.equal(deps.removeEncrypted, undefined);
   });
 });
+
+describe('#40 F-3.5 the record ceiling is operator config (plan 87.5, DD-91)', () => {
+  it('KYSIGNED_RECORD_CEILING_BYTES reaches the create context; absent or invalid leaves the 50 MiB default', () => {
+    const set = buildAppDeps({ ...baseEnv, KYSIGNED_RECORD_CEILING_BYTES: '20000000' }, fakeRuntime());
+    assert.equal(set.apiContext('a@b.com').bundleSizeCeilingBytes, 20_000_000);
+    for (const bad of [undefined, '', 'abc', '-5', '0', '1.5']) {
+      const d = buildAppDeps({ ...baseEnv, ...(bad === undefined ? {} : { KYSIGNED_RECORD_CEILING_BYTES: bad }) }, fakeRuntime());
+      assert.equal(d.apiContext('a@b.com').bundleSizeCeilingBytes, undefined, `value ${String(bad)}`);
+    }
+  });
+});

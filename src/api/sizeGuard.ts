@@ -17,8 +17,15 @@
 const MiB = 1024 * 1024;
 
 export interface SizeGuardConfig {
-  /** Reject when the estimate exceeds this many bytes. Default 15 MiB (F-3.5). */
+  /** The RECORD ceiling: reject when the estimate exceeds this many bytes. Default 50 MiB (F-3.5, #40). */
   ceilingBytes?: number;
+  /**
+   * The EMAIL ceiling (F-3.5, #40): each signer's PDF (document + cover allowance)
+   * must fit it, since it is attached to the signing request and forwarded back;
+   * and a record up to it is attached to the completion email, a larger one is
+   * delivered by link (F-9.10). Default 15 MiB (run402's outbound attachment cap).
+   */
+  emailCeilingBytes?: number;
   /** Cover-page bytes added to the source upload to form the canonical PDF. */
   coverOverheadBytes?: number;
   /** Base64 inflation of an attachment re-encoded inside a forwarded `.eml`. */
@@ -30,7 +37,8 @@ export interface SizeGuardConfig {
 }
 
 export const SIZE_GUARD_DEFAULTS: Required<SizeGuardConfig> = {
-  ceilingBytes: 15 * MiB,
+  ceilingBytes: 50 * MiB,
+  emailCeilingBytes: 15 * MiB,
   coverOverheadBytes: 25_000,
   base64Inflation: 1.37,
   perSignerOverheadBytes: 20_000,
@@ -39,9 +47,14 @@ export const SIZE_GUARD_DEFAULTS: Required<SizeGuardConfig> = {
 
 export interface SizeEstimate {
   ok: boolean;
+  /** Which limit refused it, or null when it fits both. */
+  limit: 'document' | 'record' | null;
+  /** How the finished record will be delivered (F-3.5, AC-316). */
+  completionDelivery: 'attachment' | 'download_link';
   documentBytes: number;
   signerCount: number;
   estimatedBundleBytes: number;
+  /** The limit that applies to the answer: the email ceiling on a document refusal, else the record ceiling. */
   ceilingBytes: number;
 }
 
@@ -61,12 +74,16 @@ export function estimateBundleSize(
   const estimatedBundleBytes = Math.ceil(
     canonical + Math.max(0, signerCount) * perSigner + c.fixedOverheadBytes,
   );
+  const limit: SizeEstimate['limit'] =
+    canonical > c.emailCeilingBytes ? 'document' : estimatedBundleBytes > c.ceilingBytes ? 'record' : null;
   return {
-    ok: estimatedBundleBytes <= c.ceilingBytes,
+    ok: limit === null,
+    limit,
+    completionDelivery: estimatedBundleBytes <= c.emailCeilingBytes ? 'attachment' : 'download_link',
     documentBytes,
     signerCount,
     estimatedBundleBytes,
-    ceilingBytes: c.ceilingBytes,
+    ceilingBytes: limit === 'document' ? c.emailCeilingBytes : c.ceilingBytes,
   };
 }
 
@@ -80,6 +97,14 @@ function mb(bytes: number): string {
  * count, estimated bundle size, and the ceiling.
  */
 export function sizeRejectionMessage(est: SizeEstimate): string {
+  if (est.limit === 'document') {
+    return (
+      `Document too large: a ${mb(est.documentBytes)} document with ${est.signerCount} ` +
+      `signer${est.signerCount === 1 ? '' : 's'} would produce an estimated ` +
+      `${mb(est.estimatedBundleBytes)} signing record, but each signer's PDF is sent by email and must ` +
+      `stay within the ${mb(est.ceilingBytes)} email limit. Reduce the document size.`
+    );
+  }
   return (
     `Envelope too large: a ${mb(est.documentBytes)} document with ${est.signerCount} ` +
     `signer${est.signerCount === 1 ? '' : 's'} would produce an estimated ` +

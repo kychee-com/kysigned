@@ -50,7 +50,7 @@ const SETTLED_TX = '0x63ebba71057fae58dd1f569b825118851aa43196fc6567a5bb57e55f88
  * transaction reference).
  */
 function paidApi(
-  opts: { priced?: boolean; createStatus?: number; createBody?: Record<string, unknown>; paid402?: boolean; run402?: boolean; receiptTx?: boolean; signerWarnings?: unknown[] } = {},
+  opts: { priced?: boolean; createStatus?: number; createBody?: Record<string, unknown>; paid402?: boolean; run402?: boolean; receiptTx?: boolean; signerWarnings?: unknown[]; completionDelivery?: string } = {},
 ) {
   const settledHeaders = (): Record<string, string> =>
     opts.run402
@@ -72,7 +72,7 @@ function paidApi(
     }
     const key = String(body['idempotency_key'] ?? '');
     const env = created.get(key);
-    return jsonResponse(env ? { ok: true, already_created: true, envelope: env } : { ok: true, ...(opts.signerWarnings ? { signer_warnings: opts.signerWarnings } : {}) });
+    return jsonResponse(env ? { ok: true, already_created: true, envelope: env } : { ok: true, ...(opts.completionDelivery ? { completion_delivery: opts.completionDelivery } : {}), ...(opts.signerWarnings ? { signer_warnings: opts.signerWarnings } : {}) });
   };
   const paidCreate: FakeRoute = (c) => {
     if (c.method !== 'POST' || c.url !== `${ORIGIN}/v1/x402/envelope` || !c.headers['payment-signature']) return undefined;
@@ -103,6 +103,7 @@ function paidApi(
       payment: receipt,
       tracking: { token: 'ktt_tracking_for_this_envelope', poll: 'GET /v1/envelope/:id' },
       ...(opts.signerWarnings ? { signer_warnings: opts.signerWarnings } : {}),
+      ...(opts.completionDelivery && opts.completionDelivery !== 'unknown' ? { completion_delivery: opts.completionDelivery } : {}),
     };
     created.set(c.headers['idempotency-key'] ?? '', env);
     return jsonResponse(env, 201, settledHeaders());
@@ -174,6 +175,33 @@ describe('unpaid call: validate for free, then the route\'s own terms (AC-284)',
     assert.equal(r.structuredContent, undefined);
     assert.equal(JSON.parse(firstText(r).replace(/^Error: /, '')).code, 'x402_not_enabled');
     await client.close();
+  });
+});
+
+describe('#40 — completion_delivery before and after paying (AC-316)', () => {
+  it('the unpaid call states the preflight\'s completion_delivery beside the untouched payment terms', async () => {
+    const { deps } = paidApi({ completionDelivery: 'download_link' });
+    const client = await connectClient((req) => handleMcpRequest(req, deps));
+    const r = await client.callTool({ name: 'create_envelope_x402', arguments: ARGS });
+    assert.deepEqual(r.structuredContent, decodePaymentRequiredHeader(CAPTURED_PAYMENT_REQUIRED), 'the PaymentRequired is untouched');
+    const content = r.content as Array<{ type: string; text: string }>;
+    const item = content.map((c) => { try { return JSON.parse(c.text) as Record<string, unknown>; } catch { return null; } })
+      .find((o) => o && 'completion_delivery' in o);
+    assert.equal(item?.['completion_delivery'], 'download_link');
+    assert.ok(content.some((c) => /download link/i.test(c.text) && !c.text.startsWith('{')), 'the prose says what it means');
+    await client.close();
+  });
+
+  it('the paid 201 carries the create\'s completion_delivery', async () => {
+    const { deps } = paidApi({ completionDelivery: 'attachment' });
+    const { payments } = payingClient();
+    const mcp = new Client({ name: 'x402-agent', version: '0.0.0' });
+    await connectClient((req) => handleMcpRequest(req, deps), { client: mcp });
+    const agent = wrapMCPClientWithPayment(mcp, payments, { autoPayment: true });
+    const r = await agent.callTool('create_envelope_x402', ARGS);
+    assert.equal(r.paymentMade, true);
+    const out = JSON.parse((r.content[0] as { text: string }).text) as Record<string, unknown>;
+    assert.equal(out['completion_delivery'], 'attachment');
   });
 });
 

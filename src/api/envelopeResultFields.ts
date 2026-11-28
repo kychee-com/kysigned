@@ -21,6 +21,7 @@ export const CREATE_201_RESULT_FIELDS = [
   'suggestion',
   'tracking',
   'signer_warnings', // F-3.9 (#113) — per-signer domain heads-up; absent when none apply
+  'completion_delivery', // #40 (F-3.5) — attachment | download_link: how the finished record is delivered
 ] as const;
 
 export type Create201ResultField = (typeof CREATE_201_RESULT_FIELDS)[number];

@@ -226,6 +226,25 @@ const domainCheckLimiter = createTelemetryLimiter({ maxPostsPerWindow: 30, windo
 const domainCheckOverallLimiter = createTelemetryLimiter({ maxPostsPerWindow: 300, windowMs: 60_000 });
 
 /**
+ * #40 DD-91 / F-16.7 — the preflight's pdf_url size probe, for callers without a
+ * session: 30 a minute per source and 300 a minute per warm instance (its own
+ * instances, DD-86's numbers). Over either the preflight answers
+ * completion_delivery 'unknown' and sends nothing. Each probe is header-only (at
+ * most one byte of the document), so the worst an unauthenticated caller can
+ * cause is 300 header-sized requests a minute per instance.
+ */
+const pdfUrlProbeLimiter = createTelemetryLimiter({ maxPostsPerWindow: 30, windowMs: 60_000 });
+const pdfUrlProbeOverallLimiter = createTelemetryLimiter({ maxPostsPerWindow: 300, windowMs: 60_000 });
+
+function pdfUrlProbeAllowed(deps: RequestDeps, req: Request): boolean {
+  const now = Date.now();
+  return (
+    (deps.pdfUrlProbeLimiter ?? pdfUrlProbeLimiter).allow(lastForwardedHop(req.headers.get('x-forwarded-for')), now) &&
+    (deps.pdfUrlProbeOverallLimiter ?? pdfUrlProbeOverallLimiter).allow('*', now)
+  );
+}
+
+/**
  * The gateway-stamped client hop: the LAST entry of x-forwarded-for (a client
  * can prefix the header with anything, never append after the gateway). Null
  * when absent, which the limiter files under one shared bucket. Held in memory
@@ -576,11 +595,20 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
       // F-3.9 (DD-86) — the signer-domain check rides along; a caller without a
       // session is limited per source, and over the limit gets no check (the
       // preflight's own answer is unchanged).
+      const sessioned = await hasSession(deps, req, cookies);
       let signerDomainCheck = deps.signerDomainCheck;
-      if (signerDomainCheck && !(await hasSession(deps, req, cookies)) && !domainCheckAllowed(deps, req)) {
+      if (signerDomainCheck && !sessioned && !domainCheckAllowed(deps, req)) {
         signerDomainCheck = undefined;
       }
-      const r = await handleCreatePreflight(body as Record<string, unknown>, deps.pool, { signerDomainCheck });
+      // #40 DD-91 — the pdf_url size probe, limited for callers without a session.
+      const wantsProbe = typeof (body as Record<string, unknown> | null)?.['pdf_url'] === 'string';
+      const probePdfUrlSize =
+        deps.probePdfUrlSize && wantsProbe && (sessioned || pdfUrlProbeAllowed(deps, req)) ? deps.probePdfUrlSize : undefined;
+      const r = await handleCreatePreflight(body as Record<string, unknown>, deps.pool, {
+        signerDomainCheck,
+        ...(probePdfUrlSize ? { probePdfUrlSize } : {}),
+        ...(deps.recordCeilingBytes ? { bundleSizeCeilingBytes: deps.recordCeilingBytes } : {}),
+      });
       return json(r.body, r.status);
     }
 

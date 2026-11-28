@@ -384,6 +384,18 @@ describe('F-3.9 — create_envelope passes signer_warnings through (AC-312)', ()
   });
 });
 
+describe('#40 — create_envelope passes completion_delivery through (AC-316)', () => {
+  it('the create\'s completion_delivery reaches the agent unchanged', async () => {
+    queue.push({ status: 201, body: { envelope_id: 'env-cd', status: 'active', completion_delivery: 'download_link' } });
+    const text = await callTool('create_envelope', {
+      document_name: 'Contract',
+      pdf_url: 'https://docs.example.com/big.pdf',
+      signers: [{ email: 'x@example.com', name: 'X' }],
+    });
+    assert.equal((JSON.parse(text) as Record<string, unknown>)['completion_delivery'], 'download_link');
+  });
+});
+
 describe('#155 — envelope-result lockstep', () => {
   it('the MCP projection mirrors the API create-201 canonical field list exactly', async () => {
     // Cross-package, test-only import (excluded from both builds): if the API
