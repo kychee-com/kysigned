@@ -1310,7 +1310,7 @@
     "/v1/uploads": {
       "post": {
         "summary": "Open an encrypted upload of a document over 3 MB (F-3.5a)",
-        "description": "Encrypt the PDF yourself with AES-256-GCM (a fresh 32-byte key and 12-byte iv; the ciphertext is followed by the 16-byte tag), then open the upload with its ciphertext size. PUT each part's exact byte range straight to its signed `url` (no authorization header), then call `POST /v1/uploads/{id}/complete`, then create with `pdf_upload: { upload_id, key, iv }`. kysigned never sees the key until the create. The largest document is 15,703,640 bytes (each signer's PDF must fit an email). Without a key or session this is a guest upload, bounded by a global cap (429 `rate_size_uploads`).",
+        "description": "Encrypt the PDF yourself with AES-256-GCM (a fresh 32-byte key and 12-byte iv; the ciphertext is followed by the 16-byte tag), then open the upload with its ciphertext size. PUT each part's exact byte range straight to its signed `url` with `Content-Type: application/octet-stream` and no authorization header (storage signs the content type on an upload of one part), then call `POST /v1/uploads/{id}/complete`, then create with `pdf_upload: { upload_id, key, iv }`. kysigned never sees the key until the create. The largest document is 15,703,640 bytes (each signer's PDF must fit an email). Without a key or session this is a guest upload, bounded by a global cap (429 `rate_size_uploads`).",
         "security": [
           {
             "apiKey": []

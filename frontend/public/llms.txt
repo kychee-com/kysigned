@@ -174,7 +174,7 @@ The full surface is also machine-readable as OpenAPI 3.1 at `/openapi.json`.
    verify webhook deliveries.)
    `signer_warnings` (on the preflight, create, add-signer and edit-signer responses, absent when none apply) names each signer address whose domain `cannot_receive` email, is `disposable`, or has `no_sender_protection` (no SPF, no DMARC): advice only, nothing is refused for it.
    `completion_delivery` (on the preflight and the create) says how the finished signing record will arrive: `attachment` when it fits an email (15 MiB), else `download_link` (each party gets their own link, confirms their email address to download, and the record is deleted 30 days after completion). The preflight answers `unknown` for a `pdf_url` whose host does not report a size. Limits: each signer's PDF must fit an email, so the largest document is 15,703,640 bytes (`rate_size_document`); the record may reach 50 MiB (`rate_size_bundle`).
-   A document over 3 MB: send `pdf_url`, or upload it encrypted yourself (AES-256-GCM, ciphertext followed by the 16-byte tag) with `POST /v1/uploads` (its ciphertext size) → PUT each part's byte range to its signed `url` → `POST /v1/uploads/:id/complete`, then create with `pdf_upload: { upload_id, key, iv }` (used once, within 24 hours, else `state_upload_expired`).
+   A document over 3 MB: send `pdf_url`, or upload it encrypted yourself (AES-256-GCM, ciphertext followed by the 16-byte tag) with `POST /v1/uploads` (its ciphertext size) → PUT each part's byte range to its signed `url` with `Content-Type: application/octet-stream` → `POST /v1/uploads/:id/complete`, then create with `pdf_upload: { upload_id, key, iv }` (used once, within 24 hours, else `state_upload_expired`).
    `tracking.token` (`ktt_…`) is the envelope-observer handle, returned on EVERY create: send it as
    the `Authorization` header on `GET /v1/envelope/:id` to poll status (the full signer roster with
    per-signer signing and delivery state) with no account, API key, or session. It is read-only and
@@ -298,7 +298,7 @@ The verifier needs no key and no wallet:
 | `POST /v1/api-keys` | session only | Mint a creator API key (`ksk_…`, returned exactly once). |
 | `GET /v1/api-keys` | session only | List your API keys (metadata only, never the value). |
 | `DELETE /v1/api-keys/:id` | session only | Revoke a key (effective on its next use). |
-| `POST /v1/uploads` | creator or none | Open an encrypted upload of a document over 3 MB (`{ size }` of the ciphertext) → `{ upload_id, parts }`; PUT each part to its signed `url`. |
+| `POST /v1/uploads` | creator or none | Open an encrypted upload of a document over 3 MB (`{ size }` of the ciphertext) → `{ upload_id, parts }`; PUT each part to its signed `url` with `Content-Type: application/octet-stream`. |
 | `POST /v1/uploads/:id/complete` | creator or none | Finish the upload; then create with `pdf_upload: { upload_id, key, iv }`. |
 | `GET /v1/signer-domain-check` | none | Heads-up on ONE email domain (`?domain=`) → `{ warnings }` (`cannot_receive`, `disposable`, `no_sender_protection`); only the domain, rate-limited, advice only. |
 | `GET /v1/sign/:id/:token/info` | signer token | Signer review-page data (name, document, hash). |

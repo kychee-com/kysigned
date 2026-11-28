@@ -123,7 +123,16 @@ export async function openUpload(ctx: EditorUploadsCtx, owner: UploadOwner, body
 export async function completeUpload(ctx: EditorUploadsCtx, owner: UploadOwner, uploadId: string): Promise<Result> {
   const row = await getRow(ctx.pool, uploadId);
   if (!row || !owns(row, owner)) return NOT_FOUND;
-  let state = await ctx.assets.completeUpload(uploadId);
+  let state: { status: string };
+  try {
+    state = await ctx.assets.completeUpload(uploadId);
+  } catch (err) {
+    // run402 refuses (throws) when a part is missing; answer that as incomplete,
+    // and let any other failure surface.
+    const now = await ctx.assets.getUpload(uploadId).catch(() => null);
+    if (!now || now.status === 'completed') throw err;
+    state = now;
+  }
   const started = Date.now();
   while (state.status === 'verifying' && Date.now() - started < 25_000) {
     await new Promise((r) => setTimeout(r, ctx.pollMs ?? 500));

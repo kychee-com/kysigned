@@ -82,6 +82,8 @@ function fakeStorage(log: string[], opts: { failComplete?: boolean; failDelete?:
     const u = String(url);
     const m = /^https:\/\/s3\.test\/(up-\d+)\/(\d+)$/.exec(u);
     if (m && init?.method === 'PUT') {
+      // run402 signs content-type on a single-PUT upload (8 MiB or less): without it, 403.
+      if (new Headers(init.headers).get('content-type') !== 'application/octet-stream') return new Response('SignatureDoesNotMatch', { status: 403 });
       const body = new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer());
       const st = staged.get(m[1])!;
       const part = Number(m[2]);

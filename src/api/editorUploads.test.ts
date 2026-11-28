@@ -210,6 +210,23 @@ describe('#40 editor uploads (plan 87.7, DD-90)', () => {
     assert.equal(r.body.code, 'state_upload_incomplete');
   });
 
+  it('completing an upload whose parts never all arrived is 409 state_upload_incomplete, even when the platform throws', async () => {
+    const s = setup();
+    s.ctx.assets = { ...s.st.assets, async completeUpload() { throw Object.assign(new Error('upload has missing parts'), { status: 409 }); } };
+    const open = await openUpload(s.ctx, ALICE, { size: 4_000_016 });
+    const r = await completeUpload(s.ctx, ALICE, String(open.body.upload_id));
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'state_upload_incomplete');
+  });
+
+  it('a platform failure on complete, for an upload that is not incomplete, is not hidden as a 409', async () => {
+    const s = setup();
+    const open = await openUpload(s.ctx, ALICE, { size: 4_000_016 });
+    const id = String(open.body.upload_id);
+    s.ctx.assets = { ...s.st.assets, async completeUpload() { throw new Error('gateway 502'); }, async getUpload() { return { status: 'completed' }; } };
+    await assert.rejects(() => completeUpload(s.ctx, ALICE, id), /gateway 502/);
+  });
+
   it('a declared size over the document ceiling (plus the 16-byte tag) is refused at open, nothing reserved', async () => {
     const s = setup();
     const r = await openUpload(s.ctx, ALICE, { size: MAX_UPLOAD_DOCUMENT_BYTES + 17 });

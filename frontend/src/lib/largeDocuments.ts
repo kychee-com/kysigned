@@ -110,9 +110,13 @@ export async function uploadEncrypted(
   return { upload_id: opened.upload_id, key: keyB64, iv: ivB64 }
 }
 
-/** The real PUT to a signed part URL (cross-origin, no credentials). */
+/**
+ * The real PUT to a signed part URL (cross-origin, no credentials). The content
+ * type is the one the upload was opened with: run402 signs it on an upload of one
+ * part (8 MiB or less), and storage refuses the PUT without it.
+ */
 export async function putPart(url: string, body: Uint8Array): Promise<void> {
-  const res = await fetch(url, { method: 'PUT', body: body as BodyInit })
+  const res = await fetch(url, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: body as BodyInit })
   if (!res.ok) throw new Error(`upload part failed (${res.status})`)
 }
 

@@ -91,7 +91,13 @@ export function createEncryptedStore(deps: EncryptedStoreDeps): EncryptedStore {
         if (p.byte_end + 1 >= total) chunk = Buffer.concat([chunk, cipher.final(), cipher.getAuthTag()]);
         // A copy into a plain ArrayBuffer view (BodyInit refuses Buffer's
         // ArrayBufferLike); one part, 8 MiB at most, at a time.
-        const res = await deps.fetch(p.url, { method: 'PUT', body: new Uint8Array(chunk) });
+        // The content type the upload was opened with: run402 signs it on a
+        // single-PUT upload (8 MiB or less), and storage refuses the PUT without it.
+        const res = await deps.fetch(p.url, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: new Uint8Array(chunk),
+        });
         if (!res.ok) throw new Error(`encryptedStore.put: part ${p.part_number} upload failed (${res.status})`);
       }
       let state = await deps.assets.completeUpload(up.upload_id);

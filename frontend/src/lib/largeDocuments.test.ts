@@ -11,6 +11,7 @@ import {
   encryptBytes,
   decryptBytes,
   uploadEncrypted,
+  putPart,
   MAX_DOCUMENT_BYTES,
   INLINE_MAX_BYTES,
   isOverDocumentMax,
@@ -72,6 +73,18 @@ describe('#40 the encrypted upload', () => {
     expect(atob(ref.key).length).toBe(32)
     expect(atob(ref.iv).length).toBe(12)
     expect(progress[progress.length - 1]).toBe(1)
+  })
+
+  it('putPart sends Content-Type application/octet-stream: storage signs it on an upload of one part (8 MiB or less)', async () => {
+    const calls: Array<RequestInit | undefined> = []
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => { calls.push(init); return new Response('', { status: 200 }) }))
+    try {
+      await putPart('https://s3.test/1', new Uint8Array(5))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(calls[0]?.method).toBe('PUT')
+    expect(new Headers(calls[0]?.headers).get('content-type')).toBe('application/octet-stream')
   })
 
   it('a failed part is retried once', async () => {
