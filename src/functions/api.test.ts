@@ -417,7 +417,7 @@ describe('handleRequest — routing + auth gate', () => {
   });
 
   // ── F-28 / AC-116 — secret-gated, identity-scoped test-account reset ─────────
-  it('POST /v1/test/reset-user with the secret + a matched identity → 200 (seven DELETEs)', async () => {
+  it('POST /v1/test/reset-user with the secret + a matched identity → 200 (eleven DELETEs for an identity with no envelopes)', async () => {
     const { pool, queries } = makePool(() => []);
     const res = await handleRequest(
       req('POST', '/v1/test/reset-user', {
@@ -429,7 +429,9 @@ describe('handleRequest — routing + auth gate', () => {
     assert.equal(res.status, 200);
     // signature_artifacts (FK-uncascaded) + envelopes + auth_sessions + user_credits +
     // credit_ledger + the two F-37 attribution tables (captures + establishment stamp)
-    assert.equal(queries.filter((q) => /^DELETE FROM/.test(q.text.trim())).length, 7);
+    // + #179: api_keys, editor_uploads, download_proofs, download_challenges. (The #40
+    // record and stored-object deletes run only when the identity has envelopes.)
+    assert.equal(queries.filter((q) => /^DELETE FROM/.test(q.text.trim())).length, 11);
   });
 
   it('POST /v1/test/reset-user is DISABLED (handler 404) when no reset secret is configured', async () => {
