@@ -24,7 +24,12 @@ import {
 } from './pendingSend.js';
 import type { PendingSendRecord } from '../db/pendingSends.js';
 
-const PDF_B64 = Buffer.from('%PDF-1.4 fake').toString('base64');
+// A minimal one-page PDF. The old `%PDF-1.4 fake` passed the draft's preflight only because
+// pdf-lib's load accepted it; the create would then have crashed on it (#177), and the
+// preflight now refuses it as validation_pdf.
+const PDF_B64 = Buffer.from(
+  '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF',
+).toString('base64');
 
 /** Composite handle: an id alone authorizes nothing (F-028). */
 const HANDLE = 'ps_1.the-secret-half';

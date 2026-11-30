@@ -23,3 +23,27 @@ describe('isPdfParseable (F-017)', () => {
     assert.equal(await isPdfParseable(new Uint8Array(0)), false);
   });
 });
+
+// #177 (F-036): pdf-lib's `load` accepts bytes that are no usable PDF at all — a bare header,
+// a file with no root, a catalog with no page tree — and assembly then throws deep in the
+// per-signer build, which surfaced as a 500 on create. A PDF with no pages has nothing to
+// sign. The check must refuse all four, so the create answers a clean 400 validation_pdf.
+describe('isPdfParseable refuses what assembly cannot use (#177)', () => {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const cases: Record<string, string> = {
+    'a bare header': '%PDF-1.4\n%%EOF',
+    'no root in the trailer': '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<<>>\n%%EOF',
+    'a catalog with no page tree': '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF',
+    'a page tree with no pages': '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF',
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    it(`returns false for ${name}`, async () => {
+      assert.equal(await isPdfParseable(enc(text)), false);
+    });
+  }
+
+  it('still accepts a minimal hand-built one-page PDF that assembly can use', async () => {
+    const onePage = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF';
+    assert.equal(await isPdfParseable(enc(onePage)), true);
+  });
+});

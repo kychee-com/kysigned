@@ -449,6 +449,24 @@ describe('Envelope API — from spec acceptance criteria', () => {
       });
     });
 
+    // ── #177 (F-036): bytes pdf-lib opens but assembly cannot use → a clean 400, nothing stored ──
+    it('#177: a pdf_base64 with no page tree is a 400 validation_pdf, never a 500, and nothing is stored or created', async () => {
+      const stored: string[] = [];
+      const before = db.envelopes.length;
+      const junk = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF').toString('base64');
+      const result = await handleCreateEnvelope(
+        {
+          pool: db.pool, emailProvider: email, baseUrl: 'https://kysigned.com', senderIdentity: 'alice@example.com',
+          storePdf: async (k: string) => { stored.push(k); },
+        },
+        { document_name: 'Junk', pdf_base64: junk, signers: [{ email: 'b@example.com', name: 'B' }] },
+      );
+      assert.equal(result.status, 400, JSON.stringify(result.body));
+      assert.equal((result.body as { code: string }).code, 'validation_pdf');
+      assert.deepEqual(stored, []);
+      assert.equal(db.envelopes.length, before);
+    });
+
     // ── #40 DD-95 (plan 87.12b): a large document keeps each signer's exact PDF ──
     describe('#40 create stores each signer\'s PDF for a large document', () => {
       it('above the threshold: signer-<token>.pdf for every signer, byte-identical to their signing-request attachment', async () => {
