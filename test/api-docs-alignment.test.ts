@@ -242,7 +242,9 @@ describe('API Documentation Alignment', () => {
     assert.equal(warn?.type, 'array', 'a SignerWarnings schema exists');
     const item = warn.items?.properties;
     assert.ok(item?.email, 'each entry names the signer address');
-    assert.deepEqual([...(item?.warnings?.items?.enum ?? [])].sort(), ['cannot_receive', 'disposable', 'no_sender_protection']);
+    assert.deepEqual([...(item?.warnings?.items?.enum ?? [])].sort(), ['cannot_receive', 'disposable', 'dkim_may_be_off', 'no_sender_protection']);
+    // #176: the entry names the provider when dkim_may_be_off applies.
+    assert.deepEqual([...(item?.provider?.enum ?? [])].sort(), ['google_workspace', 'microsoft_365'], 'entries carry provider');
     const isWarnRef = (p: any) => p?.$ref === '#/components/schemas/SignerWarnings';
     assert.ok(isWarnRef(okSchema(spec.paths['/v1/envelope/preflight'].post, '200')?.properties?.signer_warnings), 'preflight 200');
     assert.ok(isWarnRef(spec.components.schemas.CreateEnvelopeResponse.properties.signer_warnings), 'create 201 (session, key and x402)');
@@ -258,12 +260,13 @@ describe('API Documentation Alignment', () => {
     assert.match(String(dp?.description ?? ''), /missing or (is )?not a valid domain/i, 'the parameter says what a missing or invalid value gets');
     assert.deepEqual(check.security, [], 'public');
     const w = okSchema(check, '200')?.properties?.warnings;
-    assert.deepEqual([...(w?.items?.enum ?? [])].sort(), ['cannot_receive', 'disposable', 'no_sender_protection']);
+    assert.deepEqual([...(w?.items?.enum ?? [])].sort(), ['cannot_receive', 'disposable', 'dkim_may_be_off', 'no_sender_protection']);
+    assert.deepEqual([...(okSchema(check, '200')?.properties?.provider?.enum ?? [])].sort(), ['google_workspace', 'microsoft_365'], 'the check answers provider');
   });
 
   it('#40 — openapi documents completion_delivery, pdf_upload, pdf_upload_size, the uploads and the large-document answers', { skip: !openapiExists ? 'openapi.json does not exist yet' : undefined }, () => {
     const spec = JSON.parse(readFileSync(OPENAPI, 'utf-8')) as any;
-    assert.equal(spec.info.version, '0.80.0');
+    assert.equal(spec.info.version, '0.81.0');
     const resolve = (s: any) => (s?.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
     const okSchema = (op: any, code: string) => resolve(op?.responses?.[code]?.content?.['application/json']?.schema);
     const cd = (p: any) => [...(resolve(p)?.enum ?? [])].sort();
@@ -289,7 +292,7 @@ describe('API Documentation Alignment', () => {
   it('F-3.9 — llms.txt names signer_warnings and the domain check (F-12.4: one vocabulary)', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
     const t = readFileSync(LLMS_TXT, 'utf-8');
     assert.match(t, /signer_warnings/);
-    for (const w of ['cannot_receive', 'disposable', 'no_sender_protection']) assert.match(t, new RegExp(w));
+    for (const w of ['cannot_receive', 'disposable', 'no_sender_protection', 'dkim_may_be_off', 'google_workspace', 'microsoft_365']) assert.match(t, new RegExp(w));
   });
 
   it('llms.txt documents ONLY honored auth (bearer keys), never the session-as-Authorization lie', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {

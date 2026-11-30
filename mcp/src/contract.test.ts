@@ -371,6 +371,19 @@ describe('void_envelope', () => {
   });
 });
 
+describe('#176 — create_envelope passes the provider through (AC-324)', () => {
+  it('an entry with dkim_may_be_off reaches the agent with its provider', async () => {
+    const warnings = [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }];
+    queue.push({ status: 201, body: { envelope_id: 'env-p', status: 'active', signer_warnings: warnings } });
+    const text = await callTool('create_envelope', {
+      document_name: 'Contract',
+      pdf_base64: 'JVBERi0=',
+      signers: [{ email: 'p@gw.test', name: 'P' }],
+    });
+    assert.deepEqual((JSON.parse(text) as Record<string, unknown>)['signer_warnings'], warnings);
+  });
+});
+
 describe('F-3.9 — create_envelope passes signer_warnings through (AC-312)', () => {
   it('the API\'s per-signer warnings reach the agent unchanged', async () => {
     const warnings = [{ email: 'x@mailinator.com', warnings: ['disposable'] }];

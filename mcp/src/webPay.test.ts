@@ -222,6 +222,18 @@ describe('F-3.9 — signer_warnings before and after paying (AC-312)', () => {
     await client.close();
   });
 
+  it('#176: the unpaid call carries an entry\'s provider too (AC-324)', async () => {
+    const W = [{ email: 'p@ms.test', warnings: ['dkim_may_be_off'], provider: 'microsoft_365' }];
+    const { deps } = paidApi({ signerWarnings: W });
+    const client = await connectClient((req) => handleMcpRequest(req, deps));
+    const r = await client.callTool({ name: 'create_envelope_x402', arguments: ARGS });
+    const content = r.content as Array<{ type: string; text: string }>;
+    const item = content.map((c) => { try { return JSON.parse(c.text) as Record<string, unknown>; } catch { return null; } })
+      .find((o) => o && 'signer_warnings' in o);
+    assert.deepEqual(item?.['signer_warnings'], W);
+    await client.close();
+  });
+
   it('without warnings the unpaid result is exactly as before', async () => {
     const { deps } = paidApi();
     const client = await connectClient((req) => handleMcpRequest(req, deps));
