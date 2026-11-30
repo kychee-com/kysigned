@@ -33,22 +33,20 @@ export function SignerDomainWarning({
       className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-1 min-w-0 max-w-full [overflow-wrap:anywhere]"
     >
       {warnings.map((w, i) => (
-        <p key={w}>
-          {messages[i]}
+        <div key={w}>
+          <p>{messages[i]}</p>
           {w === 'dkim_may_be_off' && provider ? (
-            <>
-              {' '}
-              <a
-                href={providerFaqHref(provider)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] items-center font-medium underline text-amber-900"
-              >
-                How to fix this
-              </a>
-            </>
+            // Its own row, 44 px tall to the touch, so the sentence above keeps its line spacing.
+            <a
+              href={providerFaqHref(provider)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[44px] items-center font-medium underline text-amber-900"
+            >
+              How to fix this
+            </a>
           ) : null}
-        </p>
+        </div>
       ))}
     </div>
   )
