@@ -157,6 +157,19 @@ describe('F-3.9 — the warning under the signer, on blur (AC-311)', () => {
     await waitFor(() => expect(apiPostMock.mock.calls.some(([p]) => p === '/v1/envelope')).toBe(true));
   });
 
+  it('#176: a Google Workspace signer whose email signing may be off: provider named, FAQ steps linked, Send not held', async () => {
+    apiGetPublicMock.mockImplementation(async (path: string) =>
+      String(path).endsWith('domain=gw.test') ? { warnings: ['dkim_may_be_off'], provider: 'google_workspace' } : { warnings: [] },
+    );
+    renderPage();
+    typeSigner(0, 'Dana Fox', 'dana@gw.test');
+    expect(
+      await screen.findByText(/Dana Fox’s organization may not have email signing \(DKIM\) switched on in Google Workspace\./),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'How to fix this' })).toHaveAttribute('href', '/faq#email-setup-google');
+    expect(sendButton()).not.toBeDisabled();
+  });
+
   it('a malformed or plus-alias address is never checked', async () => {
     renderPage();
     typeSigner(0, 'Jane', 'jane@');

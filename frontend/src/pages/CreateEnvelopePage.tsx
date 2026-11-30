@@ -1284,7 +1284,7 @@ export function CreateEnvelopePage() {
                   />
                 </div>
               </div>
-              <SignerDomainWarning address={s.email} name={s.name} warnings={domainWarnings.warningsFor(s.email)} />
+              <SignerDomainWarning address={s.email} name={s.name} warnings={domainWarnings.warningsFor(s.email)} provider={domainWarnings.providerFor(s.email)} />
               <p className="text-xs text-gray-500">
                 Full name appears in the signing email greeting and audit trail. Email is the identity used for signing.
               </p>

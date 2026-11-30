@@ -293,7 +293,7 @@ export function EnvelopeDetailPage() {
                      onBlur={(e) => domainWarnings.check(e.target.value)}
                      className={`${TAP_TARGET} w-full border border-gray-300 rounded-lg px-3 py-2 text-sm`} />
             </div>
-            <SignerDomainWarning address={addForm.email} name={addForm.name} warnings={domainWarnings.warningsFor(addForm.email)} />
+            <SignerDomainWarning address={addForm.email} name={addForm.name} warnings={domainWarnings.warningsFor(addForm.email)} provider={domainWarnings.providerFor(addForm.email)} />
             <label className={`${TAP_TARGET} flex items-center gap-2 text-xs text-gray-600`}>
               <input type="checkbox" checked={addForm.onBehalf}
                      onChange={(e) => setAddForm({ ...addForm, onBehalf: e.target.checked })}
@@ -402,7 +402,7 @@ export function EnvelopeDetailPage() {
                                className={`${TAP_TARGET} w-full border border-gray-300 rounded-lg px-3 py-2 text-sm`} />
                       </div>
                     </div>
-                    <SignerDomainWarning address={editForm.newEmail} name={editForm.name} warnings={domainWarnings.warningsFor(editForm.newEmail)} />
+                    <SignerDomainWarning address={editForm.newEmail} name={editForm.name} warnings={domainWarnings.warningsFor(editForm.newEmail)} provider={domainWarnings.providerFor(editForm.newEmail)} />
                     <label className={`${TAP_TARGET} flex items-center gap-2 text-xs text-gray-600`}>
                       <input type="checkbox" checked={editForm.onBehalf}
                              onChange={(e) => setEditForm({ ...editForm, onBehalf: e.target.checked })}

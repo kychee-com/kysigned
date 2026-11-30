@@ -122,3 +122,36 @@ describe('useSignerDomainWarnings', () => {
     expect(apiGetPublicMock).toHaveBeenCalledTimes(2);
   });
 });
+
+// ── #176 (spec 0.81.0): "email signing may be off" ──
+import { fetchDomainCheck, providerName } from './signerDomainWarnings';
+
+describe('#176 email signing may be off', () => {
+  it('fetchDomainCheck keeps the provider with dkim_may_be_off', async () => {
+    apiGetPublicMock.mockResolvedValueOnce({ warnings: ['no_sender_protection', 'dkim_may_be_off'], provider: 'microsoft_365' });
+    expect(await fetchDomainCheck('ms.test')).toEqual({ warnings: ['no_sender_protection', 'dkim_may_be_off'], provider: 'microsoft_365' });
+  });
+  it('drops dkim_may_be_off when the provider is missing or unknown (nothing to name)', async () => {
+    apiGetPublicMock.mockResolvedValueOnce({ warnings: ['dkim_may_be_off'] });
+    expect(await fetchDomainCheck('x.test')).toEqual({ warnings: [] });
+    apiGetPublicMock.mockResolvedValueOnce({ warnings: ['dkim_may_be_off'], provider: 'yahoo' });
+    expect(await fetchDomainCheck('x.test')).toEqual({ warnings: [] });
+  });
+  it('the wording names the signer and the provider', () => {
+    expect(domainWarningMessages(['dkim_may_be_off'], { domain: 'gw.test', name: 'Dana', provider: 'google_workspace' })).toEqual([
+      'Dana’s organization may not have email signing (DKIM) switched on in Google Workspace. If it’s off, their signature can’t be accepted until their email administrator turns it on.',
+    ]);
+    expect(domainWarningMessages(['dkim_may_be_off'], { domain: 'ms.test', name: '', provider: 'microsoft_365' })).toEqual([
+      'This signer’s organization may not have email signing (DKIM) switched on in Microsoft 365. If it’s off, their signature can’t be accepted until their email administrator turns it on.',
+    ]);
+    expect(providerName('google_workspace')).toBe('Google Workspace');
+  });
+  it('the hook answers the provider for an address by its current domain', async () => {
+    apiGetPublicMock.mockResolvedValueOnce({ warnings: ['dkim_may_be_off'], provider: 'google_workspace' });
+    const { result } = renderHook(() => useSignerDomainWarnings());
+    act(() => result.current.check('a@gw.test'));
+    await waitFor(() => expect(result.current.warningsFor('a@gw.test')).toEqual(['dkim_may_be_off']));
+    expect(result.current.providerFor('a@gw.test')).toBe('google_workspace');
+    expect(result.current.providerFor('a@other.test')).toBeUndefined();
+  });
+});
