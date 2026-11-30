@@ -241,6 +241,13 @@ describe('F-3.9 — the preflight carries signer_warnings (AC-312)', () => {
     assert.deepEqual(calls, [['signer@example.com', 'x@mailinator.com']]);
   });
 
+  it('#176: the entry carries the provider when dkim_may_be_off applies', async () => {
+    const check = async () => [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }] as never;
+    const r = await handleCreatePreflight({ ...OK, signers: [{ email: 'p@gw.test', name: 'P' }] }, undefined, { signerDomainCheck: check });
+    assert.equal(r.status, 200);
+    assert.deepEqual((r.body as Record<string, unknown>)['signer_warnings'], [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }]);
+  });
+
   it('a cannot-receive signer is still ok (advice, never a block)', async () => {
     const { check } = recordingChecker({ 'a@nullmx.test': ['cannot_receive'] });
     const r = await handleCreatePreflight({ ...OK, signers: [{ email: 'a@nullmx.test', name: 'A' }] }, undefined, {

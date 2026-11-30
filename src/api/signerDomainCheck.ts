@@ -8,6 +8,13 @@
  *  - `disposable`: the domain is on the maintained disposable list (F-13.6); no
  *    lookup needed, given regardless of DNS.
  *  - `no_sender_protection`: the domain publishes neither SPF nor DMARC.
+ *  - `dkim_may_be_off` (#176, DD-96): every mail exchanger is Google Workspace's
+ *    or Microsoft 365's and that provider's default DKIM key is not published
+ *    (Google: `google._domainkey`; Microsoft: neither `selector1` nor
+ *    `selector2._domainkey`), the setup F-45.1 rejects after the fact. The entry
+ *    names the provider. The key lookups start only once the MX answer names a
+ *    provider, and run under the same budget. The providers' own consumer
+ *    domains are never probed.
  *
  * Bounded: ONE budget per request (DOMAIN_CHECK_BUDGET_MS) across every domain;
  * all lookups start in parallel, and those still open at the budget are
@@ -26,11 +33,22 @@ import { isDisposableDomain } from './disposableDomains.js';
 /** F-3.9 — the check adds at most this much to any request. */
 export const DOMAIN_CHECK_BUDGET_MS = 2000;
 
-export type SignerDomainWarning = 'cannot_receive' | 'disposable' | 'no_sender_protection';
+export type SignerDomainWarning = 'cannot_receive' | 'disposable' | 'no_sender_protection' | 'dkim_may_be_off';
+
+/** #176 — whose default DKIM key the `dkim_may_be_off` warning is about. */
+export type MailProvider = 'google_workspace' | 'microsoft_365';
 
 export interface SignerWarning {
   email: string;
   warnings: SignerDomainWarning[];
+  /** Present exactly when `dkim_may_be_off` is one of the warnings. */
+  provider?: MailProvider;
+}
+
+/** One domain's result: its warnings and, for `dkim_may_be_off`, the provider. */
+export interface DomainCheckResult {
+  warnings: SignerDomainWarning[];
+  provider?: MailProvider;
 }
 
 /** The slice of `node:dns/promises` `Resolver` the check uses (injected in tests). */
@@ -118,21 +136,75 @@ function track<T>(start: () => Promise<T>): Tracked<T> {
   return t;
 }
 
+/** #176 — the default-key probe: unknown until every lookup it needs answered definitely. */
+interface KeyProbe {
+  /** The provider the MX answer names, or null (none, mixed, a consumer domain, or not known). */
+  provider: MailProvider | null;
+  /** True when every default-key lookup definitely found no key; null when not known. */
+  noKey: boolean | null;
+  done: Promise<void>;
+}
+
 interface DomainLookups {
   mx: Tracked<Array<{ exchange: string; priority: number }>>;
   a: Tracked<string[]>;
   aaaa: Tracked<string[]>;
   txt: Tracked<string[][]>;
   dmarc: Tracked<string[][]>;
+  dkim: KeyProbe;
 }
 
-function startLookups(r: DomainResolver, domain: string): DomainLookups {
+/** The providers' own consumer domains: their mail is signed under their own domain. */
+const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com']);
+
+const DEFAULT_KEY_NAMES: Record<MailProvider, string[]> = {
+  google_workspace: ['google'],
+  microsoft_365: ['selector1', 'selector2'],
+};
+
+const hostUnder = (host: string, suffix: string) => host === suffix || host.endsWith(`.${suffix}`);
+
+function providerOfExchange(exchange: string): MailProvider | null {
+  const host = exchange.trim().toLowerCase().replace(/\.$/, '');
+  if (hostUnder(host, 'google.com') || hostUnder(host, 'googlemail.com')) return 'google_workspace';
+  if (hostUnder(host, 'mail.protection.outlook.com')) return 'microsoft_365';
+  return null;
+}
+
+/** The provider when EVERY exchanger is that one provider's; null otherwise. */
+function providerOf(mx: Array<{ exchange: string }>): MailProvider | null {
+  const real = mx.filter((r) => !isNullMx(r.exchange));
+  if (real.length === 0) return null;
+  const first = providerOfExchange(real[0]!.exchange);
+  return first && real.every((r) => providerOfExchange(r.exchange) === first) ? first : null;
+}
+
+function startKeyProbe(r: DomainResolver, domain: string, mx: Tracked<Array<{ exchange: string; priority: number }>>, stopped: () => boolean): KeyProbe {
+  const probe: KeyProbe = { provider: null, noKey: null, done: Promise.resolve() };
+  if (CONSUMER_DOMAINS.has(domain)) return probe;
+  probe.done = mx.done.then(async () => {
+    if (mx.outcome.kind !== 'value') return;
+    const provider = providerOf(mx.outcome.value);
+    if (!provider || stopped()) return;
+    probe.provider = provider;
+    const keys = DEFAULT_KEY_NAMES[provider].map((sel) => track(() => r.resolveTxt(`${sel}._domainkey.${domain}`)));
+    await Promise.all(keys.map((k) => k.done));
+    // "Published" = a lookup returns a record (an alias is followed by the resolver).
+    if (keys.some((k) => k.outcome.kind === 'unknown')) return;
+    probe.noKey = keys.every((k) => noRecords(k.outcome as Outcome<unknown[]>));
+  });
+  return probe;
+}
+
+function startLookups(r: DomainResolver, domain: string, stopped: () => boolean): DomainLookups {
+  const mx = track(() => r.resolveMx(domain));
   return {
-    mx: track(() => r.resolveMx(domain)),
+    mx,
     a: track(() => r.resolve4(domain)),
     aaaa: track(() => r.resolve6(domain)),
     txt: track(() => r.resolveTxt(domain)),
     dmarc: track(() => r.resolveTxt(`_dmarc.${domain}`)),
+    dkim: startKeyProbe(r, domain, mx, stopped),
   };
 }
 
@@ -162,20 +234,23 @@ function noSenderProtection(l: DomainLookups): boolean {
   return spf === false && dmarc === false;
 }
 
-function warningsOf(domain: string, l: DomainLookups | null): SignerDomainWarning[] {
-  if (l && cannotReceive(l)) return ['cannot_receive'];
-  const out: SignerDomainWarning[] = [];
-  if (isDisposableDomain(domain)) out.push('disposable');
-  if (l && noSenderProtection(l)) out.push('no_sender_protection');
-  return out;
+function resultOf(domain: string, l: DomainLookups | null): DomainCheckResult {
+  if (l && cannotReceive(l)) return { warnings: ['cannot_receive'] };
+  const warnings: SignerDomainWarning[] = [];
+  if (isDisposableDomain(domain)) warnings.push('disposable');
+  if (l && noSenderProtection(l)) warnings.push('no_sender_protection');
+  // Read once, at the moment the result is taken: a probe still open counts as not checked.
+  const { provider, noKey } = l?.dkim ?? { provider: null, noKey: null };
+  if (provider && noKey === true) return { warnings: [...warnings, 'dkim_may_be_off'], provider };
+  return { warnings };
 }
 
 // ── the bounded check ───────────────────────────────────────────────────────
 
 /** Warnings per distinct ASCII domain, under ONE budget. Never throws. */
-async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<Map<string, SignerDomainWarning[]>> {
+async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<Map<string, DomainCheckResult>> {
   const distinct = [...new Set(domains)];
-  const result = new Map<string, SignerDomainWarning[]>();
+  const result = new Map<string, DomainCheckResult>();
   if (distinct.length === 0) return result;
 
   let resolver: DomainResolver | null = null;
@@ -186,7 +261,8 @@ async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<M
   }
   const lookups = new Map<string, DomainLookups>();
   if (resolver) {
-    for (const d of distinct) lookups.set(d, startLookups(resolver, d));
+    let stopped = false;
+    for (const d of distinct) lookups.set(d, startLookups(resolver, d, () => stopped));
     const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     let timer: unknown;
@@ -194,14 +270,15 @@ async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<M
       timer = setTimer(() => res('budget'), DOMAIN_CHECK_BUDGET_MS);
     });
     const all = Promise.all(
-      [...lookups.values()].flatMap((l) => [l.mx.done, l.a.done, l.aaaa.done, l.txt.done, l.dmarc.done]),
+      [...lookups.values()].flatMap((l) => [l.mx.done, l.a.done, l.aaaa.done, l.txt.done, l.dmarc.done, l.dkim.done]),
     ).then(() => 'answered' as const);
     const winner = await Promise.race([all, budget]);
     clearTimer(timer);
     if (winner === 'budget') {
       // Snapshot first: whatever settles after the budget never counts.
-      const snapshot = new Map<string, SignerDomainWarning[]>();
-      for (const d of distinct) snapshot.set(d, warningsOf(d, lookups.get(d) ?? null));
+      const snapshot = new Map<string, DomainCheckResult>();
+      for (const d of distinct) snapshot.set(d, resultOf(d, lookups.get(d) ?? null));
+      stopped = true; // no key lookup starts after the budget
       try {
         resolver.cancel();
       } catch {
@@ -210,7 +287,7 @@ async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<M
       return snapshot;
     }
   }
-  for (const d of distinct) result.set(d, warningsOf(d, lookups.get(d) ?? null));
+  for (const d of distinct) result.set(d, resultOf(d, lookups.get(d) ?? null));
   return result;
 }
 
@@ -232,8 +309,8 @@ export async function checkSignerDomains(addresses: string[], deps: DomainCheckD
       const key = email.trim().toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      const warnings = byDomain.get(domain) ?? [];
-      if (warnings.length > 0) out.push({ email, warnings });
+      const r = byDomain.get(domain);
+      if (r && r.warnings.length > 0) out.push(r.provider ? { email, warnings: r.warnings, provider: r.provider } : { email, warnings: r.warnings });
     }
     return out;
   } catch {
@@ -243,12 +320,17 @@ export async function checkSignerDomains(addresses: string[], deps: DomainCheckD
 
 /** F-3.9 / DD-87 — the warnings for ONE domain (the editor's live check). Never throws. */
 export async function checkOneDomain(raw: unknown, deps: DomainCheckDeps): Promise<SignerDomainWarning[]> {
+  return (await checkOneDomainResult(raw, deps)).warnings;
+}
+
+/** #176 — the warnings and, for `dkim_may_be_off`, the provider, for ONE domain. Never throws. */
+export async function checkOneDomainResult(raw: unknown, deps: DomainCheckDeps): Promise<DomainCheckResult> {
   const domain = normalizeDomain(raw);
-  if (!domain) return [];
+  if (!domain) return { warnings: [] };
   try {
-    return (await checkDomains([domain], deps)).get(domain) ?? [];
+    return (await checkDomains([domain], deps)).get(domain) ?? { warnings: [] };
   } catch {
-    return [];
+    return { warnings: [] };
   }
 }
 
@@ -256,3 +338,4 @@ export async function checkOneDomain(raw: unknown, deps: DomainCheckDeps): Promi
 export function createSignerDomainChecker(deps: DomainCheckDeps): SignerDomainChecker {
   return (addresses) => checkSignerDomains(addresses, deps);
 }
+

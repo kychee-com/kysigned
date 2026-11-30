@@ -17,7 +17,7 @@ import type { AppDeps } from './config.js';
 import type { DbPool } from '../db/pool.js';
 import { CSRF_HEADER, SESSION_COOKIE } from '../api/auth/session.js';
 import { createAdminAnalyticsMemoryPool } from '../db/adminAnalytics.testpool.js';
-import { createSignerDomainChecker, checkOneDomain, type DomainResolver } from '../api/signerDomainCheck.js';
+import { createSignerDomainChecker, checkOneDomainResult, type DomainResolver } from '../api/signerDomainCheck.js';
 import { createTelemetryLimiter } from '../api/telemetry.js';
 
 // ── a recording fake DbPool ──────────────────────────────────────────────────
@@ -1673,7 +1673,7 @@ function countingDnsDeps(maxPerWindow = 30) {
     hosts,
     over: {
       signerDomainCheck: createSignerDomainChecker(dns),
-      checkDomain: (d: string) => checkOneDomain(d, dns),
+      checkDomain: (d: string) => checkOneDomainResult(d, dns),
       domainCheckLimiter: createTelemetryLimiter({ maxPostsPerWindow: maxPerWindow }),
     } as Partial<RequestDeps>,
   };
@@ -1693,6 +1693,14 @@ describe('GET /v1/signer-domain-check — F-3.9 (DD-87)', () => {
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await res.json(), { warnings: ['cannot_receive'] });
     assert.ok(hosts.length > 0 && hosts.every((h) => h === 'bare.test' || h === '_dmarc.bare.test'));
+  });
+
+  it('#176: answers { warnings, provider } when dkim_may_be_off applies', async () => {
+    const { over } = countingDnsDeps();
+    over.checkDomain = async () => ({ warnings: ['dkim_may_be_off'], provider: 'microsoft_365' });
+    const res = await handleRequest(req('GET', '/v1/signer-domain-check?domain=ms.test'), makeDeps(over));
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { warnings: ['dkim_may_be_off'], provider: 'microsoft_365' });
   });
 
   it('a value that is not a valid domain → { warnings: [] } with no lookup', async () => {

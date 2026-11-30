@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import {
   checkSignerDomains,
   checkOneDomain,
+  checkOneDomainResult,
   normalizeDomain,
   DOMAIN_CHECK_BUDGET_MS,
   type DomainResolver,
@@ -401,5 +402,121 @@ describe('F-3.9 — the spec-named AC-313 unit tests', () => {
     const replay = await withCreateIdempotency({ pool }, 'c@example.com', 'k1', '{}', run);
     assert.equal((replay.body as Record<string, unknown>)['signer_warnings'], undefined);
     assert.equal((replay.body as Record<string, unknown>)['envelope_id'], 'e1');
+  });
+});
+
+// ── #176 (spec 0.81.0, DD-96): "email signing may be off" ────────────────────
+
+/** A domain whose mail goes to the given exchangers, with SPF and DMARC present. */
+function mailVia(domain: string, exchangers: string[]): Record<string, Answer> {
+  return {
+    ...healthy(domain),
+    [`resolveMx ${domain}`]: { value: exchangers.map((exchange, i) => ({ exchange, priority: 10 * (i + 1) })) },
+  };
+}
+const GOOGLE_MX = ['aspmx.l.google.com', 'alt1.aspmx.l.google.com', 'smtp.google.com'];
+const MS_MX = (d: string) => [`${d.replace(/\./g, '-')}.mail.protection.outlook.com`];
+const KEY = { value: [['v=DKIM1; k=rsa; p=MIIBIjANBgkq']] };
+
+async function detailFor(email: string, answers: Record<string, Answer>, extra: Partial<DomainCheckDeps> = {}) {
+  const r = fakeResolver(answers);
+  const out = await checkSignerDomains([email], deps(r, extra));
+  return { entry: out.find((e) => e.email === email), r };
+}
+
+describe('#176 F-3.9 email signing may be off (AC-324, AC-325)', () => {
+  it('Google Workspace with no key at google._domainkey → dkim_may_be_off, provider google_workspace', async () => {
+    for (const absent of [{ code: 'ENOTFOUND' }, { code: 'ENODATA' }, { value: [] }] as Answer[]) {
+      const { entry } = await detailFor('a@gw.test', { ...mailVia('gw.test', GOOGLE_MX), 'resolveTxt google._domainkey.gw.test': absent });
+      assert.deepEqual(entry, { email: 'a@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }, JSON.stringify(absent));
+    }
+  });
+  it('googlemail.com exchangers count as Google too', async () => {
+    const { entry } = await detailFor('a@gw2.test', mailVia('gw2.test', ['gmr-smtp-in.l.googlemail.com']));
+    assert.equal(entry?.provider, 'google_workspace');
+  });
+  it('Microsoft 365 with no key at either selector → dkim_may_be_off, provider microsoft_365', async () => {
+    const { entry } = await detailFor('a@ms.test', {
+      ...mailVia('ms.test', MS_MX('ms.test')),
+      'resolveTxt selector1._domainkey.ms.test': { code: 'ENOTFOUND' },
+      'resolveTxt selector2._domainkey.ms.test': { code: 'ENODATA' },
+    });
+    assert.deepEqual(entry, { email: 'a@ms.test', warnings: ['dkim_may_be_off'], provider: 'microsoft_365' });
+  });
+  it('no warning when the Google key answers', async () => {
+    const { entry } = await detailFor('a@gw.test', { ...mailVia('gw.test', GOOGLE_MX), 'resolveTxt google._domainkey.gw.test': KEY });
+    assert.equal(entry, undefined);
+  });
+  it('no warning when either Microsoft selector answers', async () => {
+    for (const sel of ['selector1', 'selector2']) {
+      const { entry } = await detailFor('a@ms.test', { ...mailVia('ms.test', MS_MX('ms.test')), [`resolveTxt ${sel}._domainkey.ms.test`]: KEY });
+      assert.equal(entry, undefined, sel);
+    }
+  });
+  it('no warning when the exchangers are mixed (a gateway in front of Google), and no key lookup is made', async () => {
+    const { entry, r } = await detailFor('a@mix.test', mailVia('mix.test', ['aspmx.l.google.com', 'mx1.gateway.example']));
+    assert.equal(entry, undefined);
+    assert.ok(!r.calls.some((c) => c.host.includes('_domainkey')));
+  });
+  it('no warning and no key lookup for another provider', async () => {
+    const { entry, r } = await detailFor('a@other.test', mailVia('other.test', ['mx.other.test']));
+    assert.equal(entry, undefined);
+    assert.ok(!r.calls.some((c) => c.host.includes('_domainkey')));
+  });
+  it("the providers' consumer domains never get it, and are not probed", async () => {
+    for (const d of ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com']) {
+      const mx = d.includes('google') || d === 'gmail.com' ? ['gmail-smtp-in.l.google.com'] : [`${d.replace('.', '-')}.mail.protection.outlook.com`];
+      const { entry, r } = await detailFor(`a@${d}`, mailVia(d, mx));
+      assert.equal(entry, undefined, d);
+      assert.ok(!r.calls.some((c) => c.host.includes('_domainkey')), d);
+    }
+  });
+  it('a cannot-receive domain gets that warning only', async () => {
+    const { entry } = await detailFor('a@dead.test', { 'resolveMx dead.test': { value: [{ exchange: '', priority: 0 }] } });
+    assert.deepEqual(entry?.warnings, ['cannot_receive']);
+    assert.equal(entry?.provider, undefined);
+  });
+  it('an error on the MX lookup or on any key lookup gives no such warning', async () => {
+    const base = { ...healthy('x.test') };
+    const cases: Array<Record<string, Answer>> = [
+      { ...base, 'resolveMx x.test': { code: 'ESERVFAIL' } },
+      { ...mailVia('x.test', GOOGLE_MX), 'resolveTxt google._domainkey.x.test': { code: 'ETIMEOUT' } },
+      { ...mailVia('x.test', MS_MX('x.test')), 'resolveTxt selector1._domainkey.x.test': { code: 'ESERVFAIL' } },
+      { ...mailVia('x.test', MS_MX('x.test')), 'resolveTxt selector2._domainkey.x.test': 'throw' },
+    ];
+    for (const answers of cases) {
+      const { entry } = await detailFor('a@x.test', answers);
+      assert.equal(entry, undefined, JSON.stringify(Object.keys(answers)));
+    }
+  });
+  it('a key lookup still open at the budget gives no such warning, and is cancelled', async () => {
+    const clock = fakeClock();
+    const r = fakeResolver({ ...mailVia('slow.test', GOOGLE_MX), 'resolveTxt google._domainkey.slow.test': 'hang' });
+    const p = checkSignerDomains(['a@slow.test'], deps(r, clock));
+    await new Promise((res) => setImmediate(res)); // the MX answer arrives and the key lookup starts
+    assert.ok(r.calls.some((c) => c.host === 'google._domainkey.slow.test'));
+    clock.fire();
+    assert.deepEqual(await p, []);
+    assert.equal(r.cancelled, 1);
+  });
+  it('combines with disposable and no-sender-protection', async () => {
+    const d = 'mailinator.com';
+    const { entry } = await detailFor(`a@${d}`, {
+      [`resolveMx ${d}`]: { value: [{ exchange: 'aspmx.l.google.com', priority: 1 }] },
+      [`resolveTxt ${d}`]: { code: 'ENODATA' },
+      [`resolveTxt _dmarc.${d}`]: { code: 'ENOTFOUND' },
+    });
+    assert.deepEqual(entry, { email: `a@${d}`, warnings: ['disposable', 'no_sender_protection', 'dkim_may_be_off'], provider: 'google_workspace' });
+  });
+  it('the key names looked up are under the domain only', async () => {
+    const r = fakeResolver(mailVia('acme.test', MS_MX('acme.test')));
+    await checkSignerDomains(['secret.person@acme.test'], deps(r));
+    const keys = r.calls.filter((c) => c.host.includes('_domainkey')).map((c) => c.host).sort();
+    assert.deepEqual(keys, ['selector1._domainkey.acme.test', 'selector2._domainkey.acme.test']);
+  });
+  it('checkOneDomainResult answers the warnings and the provider for one domain', async () => {
+    const r = fakeResolver(mailVia('gw.test', GOOGLE_MX));
+    assert.deepEqual(await checkOneDomainResult('gw.test', deps(r)), { warnings: ['dkim_may_be_off'], provider: 'google_workspace' });
+    assert.deepEqual(await checkOneDomainResult('not a domain', deps(fakeResolver({}))), { warnings: [] });
   });
 });

@@ -34,9 +34,9 @@
 import {
   createSignerDomainChecker,
   createNodeResolver,
-  checkOneDomain,
+  checkOneDomainResult,
   type SignerDomainChecker,
-  type SignerDomainWarning,
+  type DomainCheckResult,
 } from '../api/signerDomainCheck.js';
 import type { TelemetryLimiter } from '../api/telemetry.js';
 import type { DbPool } from '../db/pool.js';
@@ -394,7 +394,7 @@ export interface AppDeps {
   /** F-3.9 (#113) — the bounded signer-domain check (preflight, add/edit signer, the live endpoint). Absent = no check. */
   signerDomainCheck?: SignerDomainChecker;
   /** F-3.9 / DD-87 — the same check for ONE domain (`GET /v1/signer-domain-check`). Absent = `{ warnings: [] }`. */
-  checkDomain?: (domain: string) => Promise<SignerDomainWarning[]>;
+  checkDomain?: (domain: string) => Promise<DomainCheckResult>;
   /** F-3.9 / DD-86 — test seam for the per-source limiter (default: one per warm container, 30 a minute). */
   domainCheckLimiter?: TelemetryLimiter;
   /** F-3.9 — the overall per-instance cap across all sources (tests inject a small one). */
@@ -684,7 +684,7 @@ export function buildAppDeps(env: AppEnv, runtime: Run402Runtime): AppDeps {
   // request (cancelled at the 2-second budget); only domains are resolved.
   const domainCheckDeps = { createResolver: createNodeResolver };
   const signerDomainCheck = createSignerDomainChecker(domainCheckDeps);
-  const checkDomain = (domain: string) => checkOneDomain(domain, domainCheckDeps);
+  const checkDomain = (domain: string) => checkOneDomainResult(domain, domainCheckDeps);
 
   // #40 F-3.5 — operator record ceiling; only a positive whole number counts.
   const recordCeilingRaw = env.KYSIGNED_RECORD_CEILING_BYTES?.trim() ?? '';

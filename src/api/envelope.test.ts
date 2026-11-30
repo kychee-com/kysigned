@@ -2173,6 +2173,18 @@ describe('F-3.9 — the create carries signer_warnings (AC-312)', () => {
     assert.equal(email.sent.filter((m) => /carol@mailinator\.com/.test(String(m.to))).length, 1, 'sent anyway');
   });
 
+  it('#176: the create passes the provider through', async () => {
+    const { ctx } = setup({});
+    (ctx as { signerDomainCheck: unknown }).signerDomainCheck = async () => [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }];
+    const r = await handleCreateEnvelope(ctx, {
+      document_name: 'NDA',
+      pdf_base64: TEST_FIXTURE_PDF_B64,
+      signers: [{ email: 'p@gw.test', name: 'P' }],
+    } as never);
+    assert.equal(r.status, 201);
+    assert.deepEqual((r.body as Record<string, unknown>)['signer_warnings'], [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }]);
+  });
+
   it('no warnings → the field is absent', async () => {
     const { ctx } = setup({});
     const r = await handleCreateEnvelope(ctx, {

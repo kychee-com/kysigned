@@ -477,6 +477,21 @@ describe('F-3.9 — add-signer / edit-signer carry signer_warnings (AC-312)', ()
     assert.deepEqual(calls, [['carol@mailinator.com']]);
   });
 
+  it('#176: add-signer and edit-signer pass the provider through', async () => {
+    const { pool } = mockDb('active', [signer({ email: 'alice@x.com', name: 'Alice', status: 'pending' })]);
+    const ctx = ctxFor(pool, mockEmail(), mockStorage());
+    ctx.signerDomainCheck = async () => [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }] as never;
+    const add = await handleAddSigner(ctx, 'env-1', CREATOR, { email: 'p@gw.test', name: 'P' });
+    assert.equal(add.status, 201);
+    assert.deepEqual(add.body.signer_warnings, [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }]);
+    const { pool: pool2 } = mockDb('active', [signer({ email: 'p@gw.test', name: 'P', status: 'pending' })]);
+    const ctx2 = ctxFor(pool2, mockEmail(), mockStorage());
+    ctx2.signerDomainCheck = async () => [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }] as never;
+    const edit = await handleEditSigner(ctx2, 'env-1', CREATOR, 'p@gw.test', { name: 'P Q' });
+    assert.equal(edit.status, 200);
+    assert.deepEqual(edit.body.signer_warnings, [{ email: 'p@gw.test', warnings: ['dkim_may_be_off'], provider: 'google_workspace' }]);
+  });
+
   it('an added signer without warnings: no field', async () => {
     const { pool } = mockDb('active', [signer({ email: 'alice@x.com', name: 'Alice', status: 'pending' })]);
     const ctx = ctxFor(pool, mockEmail(), mockStorage());

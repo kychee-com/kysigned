@@ -646,12 +646,14 @@ async function dispatchRequest(req: Request, deps: RequestDeps): Promise<Respons
     // ── F-3.9 (DD-87) — the editor's live per-domain heads-up (public) ──
     case 'signerDomainCheck': {
       const domain = normalizeDomain(url.searchParams.get('domain'));
-      let warnings: string[] = [];
+      let answer: { warnings: string[]; provider?: string } = { warnings: [] };
       // A non-domain is answered with no lookup and spends no allowance.
       if (domain && deps.checkDomain && domainCheckAllowed(deps, req)) {
-        warnings = await deps.checkDomain(domain);
+        const r = await deps.checkDomain(domain);
+        // #176: `provider` only when the `dkim_may_be_off` warning names one.
+        answer = r.provider ? { warnings: r.warnings, provider: r.provider } : { warnings: r.warnings };
       }
-      return new Response(JSON.stringify({ warnings }), {
+      return new Response(JSON.stringify(answer), {
         status: 200,
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
       });
