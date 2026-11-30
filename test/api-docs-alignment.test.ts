@@ -266,7 +266,7 @@ describe('API Documentation Alignment', () => {
 
   it('#40 — openapi documents completion_delivery, pdf_upload, pdf_upload_size, the uploads and the large-document answers', { skip: !openapiExists ? 'openapi.json does not exist yet' : undefined }, () => {
     const spec = JSON.parse(readFileSync(OPENAPI, 'utf-8')) as any;
-    assert.equal(spec.info.version, '0.81.0');
+    assert.equal(spec.info.version, '0.81.1');
     const resolve = (s: any) => (s?.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
     const okSchema = (op: any, code: string) => resolve(op?.responses?.[code]?.content?.['application/json']?.schema);
     const cd = (p: any) => [...(resolve(p)?.enum ?? [])].sort();
