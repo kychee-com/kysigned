@@ -1692,7 +1692,9 @@ describe('GET /v1/signer-domain-check — F-3.9 (DD-87)', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await res.json(), { warnings: ['cannot_receive'] });
-    assert.ok(hosts.length > 0 && hosts.every((h) => h === 'bare.test' || h === '_dmarc.bare.test'));
+    // Only the domain and its own and parents' `_dmarc` names reach DNS (#186: `_dmarc.test` is the parent's).
+    assert.ok(hosts.length > 0 && hosts.every((h) => h === 'bare.test' || h === '_dmarc.bare.test' || h === '_dmarc.test'));
+    assert.ok(hosts.includes('_dmarc.test'), 'the parent domain\'s _dmarc is looked up too');
   });
 
   it('#176: answers { warnings, provider } when dkim_may_be_off applies', async () => {

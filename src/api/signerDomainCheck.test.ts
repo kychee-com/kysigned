@@ -256,7 +256,7 @@ describe('F-3.9 signerDomainCheck — per domain, ASCII form, parallel, bounded'
     const r = fakeResolver({ ...healthy('acme.test') });
     await checkSignerDomains(['a@acme.test', 'b@ACME.test', 'c@acme.test'], deps(r));
     assert.equal(r.calls.filter((c) => c.method === 'resolveMx').length, 1);
-    assert.equal(r.calls.length, 5); // MX, A, AAAA, TXT, _dmarc TXT
+    assert.equal(r.calls.length, 6); // MX, A, AAAA, TXT, _dmarc TXT, and the parent's _dmarc.test (#186)
   });
   it('a non-ASCII domain is checked in its ASCII (punycode) form', async () => {
     const r = fakeResolver({});
@@ -280,8 +280,9 @@ describe('F-3.9 signerDomainCheck — per domain, ASCII form, parallel, bounded'
     }
     const r = fakeResolver(answers);
     const p = checkSignerDomains(['a@p1.test', 'b@p2.test'], deps(r, clock));
-    // Every lookup has been STARTED before any answered (none ever will).
-    assert.equal(r.calls.length, 10);
+    // Every lookup has been STARTED before any answered (none ever will):
+    // five per domain, plus ONE `_dmarc.test` the two share as their parent (#186).
+    assert.equal(r.calls.length, 11);
     assert.equal(r.cancelled, 0);
     clock.fire();
     assert.deepEqual(await p, []);
@@ -301,6 +302,96 @@ describe('F-3.9 signerDomainCheck — per domain, ASCII form, parallel, bounded'
   });
   it('checkOneDomain answers for one domain', async () => {
     assert.deepEqual(await checkOneDomain('bare.test', deps(fakeResolver({}))), ['cannot_receive']);
+  });
+});
+
+describe('#186 F-3.9 no sender protection counts a parent domain\'s DMARC record (AC-326)', () => {
+  const noSpf = (d: string): Record<string, Answer> => ({
+    [`resolveMx ${d}`]: { value: [{ exchange: `mx.${d}`, priority: 5 }] },
+    [`resolveTxt ${d}`]: { value: [['google-site-verification=abc']] },
+    [`resolveTxt _dmarc.${d}`]: { code: 'ENOTFOUND' },
+  });
+  const dmarcHosts = (r: FakeResolver) => r.calls.filter((c) => c.host.startsWith('_dmarc.')).map((c) => c.host);
+
+  it('a subdomain with no SPF or DMARC of its own, under a parent publishing DMARC, gets no warning', async () => {
+    assert.deepEqual(
+      await warningsFor('a@simulator.parent.test', {
+        ...noSpf('simulator.parent.test'),
+        'resolveTxt _dmarc.parent.test': { value: [['v=DMARC1; p=quarantine; rua=mailto:x@parent.test']] },
+      }),
+      [],
+    );
+  });
+  it('no SPF and no DMARC at the domain or any parent keeps the warning', async () => {
+    assert.deepEqual(
+      await warningsFor('a@deep.sub.none.test', {
+        ...noSpf('deep.sub.none.test'),
+        'resolveTxt _dmarc.sub.none.test': { code: 'ENOTFOUND' },
+        'resolveTxt _dmarc.none.test': { code: 'ENODATA' },
+        'resolveTxt _dmarc.test': { code: 'ENOTFOUND' },
+      }),
+      ['no_sender_protection'],
+    );
+  });
+  it('a parent record asking nothing for subdomains (sp=none) still counts', async () => {
+    assert.deepEqual(
+      await warningsFor('a@info.cern.test', {
+        ...noSpf('info.cern.test'),
+        'resolveTxt _dmarc.cern.test': { value: [['v=DMARC1; p=quarantine; sp=none; pct=100']] },
+      }),
+      [],
+    );
+  });
+  it('nothing found, and one parent lookup errors → no warning', async () => {
+    assert.deepEqual(
+      await warningsFor('a@sub.flaky.test', {
+        ...noSpf('sub.flaky.test'),
+        'resolveTxt _dmarc.test': { code: 'ESERVFAIL' },
+      }),
+      [],
+    );
+  });
+  it('nothing found, and one parent lookup is still open at the budget → no warning, and it is cancelled', async () => {
+    const clock = fakeClock();
+    const r = fakeResolver({ ...noSpf('sub.slow.test'), 'resolveTxt _dmarc.slow.test': 'hang' });
+    const p = checkSignerDomains(['a@sub.slow.test'], deps(r, clock));
+    await new Promise((res) => setImmediate(res));
+    clock.fire();
+    assert.deepEqual(await p, []);
+    assert.equal(r.cancelled, 1);
+  });
+  it('a record at one parent counts even when another parent lookup errors', async () => {
+    assert.deepEqual(
+      await warningsFor('a@x.org.test', {
+        ...noSpf('x.org.test'),
+        'resolveTxt _dmarc.org.test': { value: [['v=DMARC1; p=reject']] },
+        'resolveTxt _dmarc.test': { code: 'ETIMEOUT' },
+      }),
+      [],
+    );
+  });
+  it('the parents looked up are those of at most seven labels, nearest first, down to the top-level domain', async () => {
+    const r = fakeResolver({});
+    await checkSignerDomains(['a@a.b.c.d.e.f.g.h.i.j.mail.example.test'], deps(r));
+    assert.deepEqual(dmarcHosts(r), [
+      '_dmarc.a.b.c.d.e.f.g.h.i.j.mail.example.test',
+      '_dmarc.g.h.i.j.mail.example.test',
+      '_dmarc.h.i.j.mail.example.test',
+      '_dmarc.i.j.mail.example.test',
+      '_dmarc.j.mail.example.test',
+      '_dmarc.mail.example.test',
+      '_dmarc.example.test',
+      '_dmarc.test',
+    ]);
+    const r2 = fakeResolver({});
+    await checkSignerDomains(['a@sub.example.test'], deps(r2));
+    assert.deepEqual(dmarcHosts(r2), ['_dmarc.sub.example.test', '_dmarc.example.test', '_dmarc.test']);
+  });
+  it('one _dmarc lookup per distinct name per request, however many signer domains share it', async () => {
+    const r = fakeResolver({});
+    await checkSignerDomains(['a@x.example.test', 'b@y.example.test', 'c@example.test'], deps(r));
+    const hosts = dmarcHosts(r);
+    assert.deepEqual([...hosts].sort(), ['_dmarc.example.test', '_dmarc.test', '_dmarc.x.example.test', '_dmarc.y.example.test']);
   });
 });
 

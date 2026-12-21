@@ -7,7 +7,12 @@
  *    MX and no A/AAAA a mail server could fall back to. Reported ALONE.
  *  - `disposable`: the domain is on the maintained disposable list (F-13.6); no
  *    lookup needed, given regardless of DNS.
- *  - `no_sender_protection`: the domain publishes neither SPF nor DMARC.
+ *  - `no_sender_protection`: the domain publishes no SPF and no DMARC record
+ *    applies to it: none of its own and none at a parent domain (#186, RFC
+ *    9989's DNS tree walk: each parent of at most seven labels, nearest first,
+ *    down to the top-level domain). Any DMARC record counts, whatever its policy.
+ *    The parent lookups start at once with the rest, and one lookup per name is
+ *    shared by every signer domain in the request.
  *  - `dkim_may_be_off` (#176, DD-96): every mail exchanger is Google Workspace's
  *    or Microsoft 365's and that provider's default DKIM key is not published
  *    (Google: `google._domainkey`; Microsoft: neither `selector1` nor
@@ -151,6 +156,8 @@ interface DomainLookups {
   aaaa: Tracked<string[]>;
   txt: Tracked<string[][]>;
   dmarc: Tracked<string[][]>;
+  /** #186 — `_dmarc` at each parent of at most seven labels, nearest first. */
+  parents: Tracked<string[][]>[];
   dkim: KeyProbe;
 }
 
@@ -196,14 +203,38 @@ function startKeyProbe(r: DomainResolver, domain: string, mx: Tracked<Array<{ ex
   return probe;
 }
 
-function startLookups(r: DomainResolver, domain: string, stopped: () => boolean): DomainLookups {
+/** #186 — RFC 9989's DNS tree walk: the parents of at most seven labels, nearest first, down to the TLD. */
+export function dmarcParents(domain: string): string[] {
+  const labels = domain.split('.');
+  const out: string[] = [];
+  for (let k = Math.min(labels.length - 1, 7); k >= 1; k--) out.push(labels.slice(labels.length - k).join('.'));
+  return out;
+}
+
+/** One `_dmarc` lookup per name per request, shared by every signer domain that needs it. */
+type DmarcLookups = (name: string) => Tracked<string[][]>;
+
+function sharedDmarcLookups(r: DomainResolver): DmarcLookups {
+  const byName = new Map<string, Tracked<string[][]>>();
+  return (name) => {
+    let t = byName.get(name);
+    if (!t) {
+      t = track(() => r.resolveTxt(`_dmarc.${name}`));
+      byName.set(name, t);
+    }
+    return t;
+  };
+}
+
+function startLookups(r: DomainResolver, domain: string, dmarcAt: DmarcLookups, stopped: () => boolean): DomainLookups {
   const mx = track(() => r.resolveMx(domain));
   return {
     mx,
     a: track(() => r.resolve4(domain)),
     aaaa: track(() => r.resolve6(domain)),
     txt: track(() => r.resolveTxt(domain)),
-    dmarc: track(() => r.resolveTxt(`_dmarc.${domain}`)),
+    dmarc: dmarcAt(domain),
+    parents: dmarcParents(domain).map(dmarcAt),
     dkim: startKeyProbe(r, domain, mx, stopped),
   };
 }
@@ -228,10 +259,17 @@ function hasTxtTag(o: Outcome<string[][]>, tag: RegExp): boolean | null {
 const SPF_TAG = /^v=spf1(\s|$)/i;
 const DMARC_TAG = /^v=dmarc1\s*(;|$)/i;
 
+/**
+ * Warn only on DEFINITE answers: no SPF at the domain, and no DMARC record at
+ * the domain or at any parent (#186). A record anywhere is enough to stay
+ * silent, whatever the other lookups answered; any unknown otherwise counts
+ * as not checked.
+ */
 function noSenderProtection(l: DomainLookups): boolean {
-  const spf = hasTxtTag(l.txt.outcome, SPF_TAG);
-  const dmarc = hasTxtTag(l.dmarc.outcome, DMARC_TAG);
-  return spf === false && dmarc === false;
+  if (hasTxtTag(l.txt.outcome, SPF_TAG) !== false) return false;
+  const dmarc = [l.dmarc, ...l.parents].map((t) => hasTxtTag(t.outcome, DMARC_TAG));
+  if (dmarc.includes(true)) return false;
+  return dmarc.every((d) => d === false);
 }
 
 function resultOf(domain: string, l: DomainLookups | null): DomainCheckResult {
@@ -262,7 +300,8 @@ async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<M
   const lookups = new Map<string, DomainLookups>();
   if (resolver) {
     let stopped = false;
-    for (const d of distinct) lookups.set(d, startLookups(resolver, d, () => stopped));
+    const dmarcAt = sharedDmarcLookups(resolver);
+    for (const d of distinct) lookups.set(d, startLookups(resolver, d, dmarcAt, () => stopped));
     const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     let timer: unknown;
@@ -270,7 +309,7 @@ async function checkDomains(domains: string[], deps: DomainCheckDeps): Promise<M
       timer = setTimer(() => res('budget'), DOMAIN_CHECK_BUDGET_MS);
     });
     const all = Promise.all(
-      [...lookups.values()].flatMap((l) => [l.mx.done, l.a.done, l.aaaa.done, l.txt.done, l.dmarc.done, l.dkim.done]),
+      [...lookups.values()].flatMap((l) => [l.mx.done, l.a.done, l.aaaa.done, l.txt.done, l.dmarc.done, ...l.parents.map((t) => t.done), l.dkim.done]),
     ).then(() => 'answered' as const);
     const winner = await Promise.race([all, budget]);
     clearTimer(timer);

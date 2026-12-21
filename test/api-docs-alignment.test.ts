@@ -266,7 +266,7 @@ describe('API Documentation Alignment', () => {
 
   it('#40 — openapi documents completion_delivery, pdf_upload, pdf_upload_size, the uploads and the large-document answers', { skip: !openapiExists ? 'openapi.json does not exist yet' : undefined }, () => {
     const spec = JSON.parse(readFileSync(OPENAPI, 'utf-8')) as any;
-    assert.equal(spec.info.version, '0.81.3');
+    assert.equal(spec.info.version, '0.82.0');
     const resolve = (s: any) => (s?.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
     const okSchema = (op: any, code: string) => resolve(op?.responses?.[code]?.content?.['application/json']?.schema);
     const cd = (p: any) => [...(resolve(p)?.enum ?? [])].sort();
@@ -293,6 +293,17 @@ describe('API Documentation Alignment', () => {
     const t = readFileSync(LLMS_TXT, 'utf-8');
     assert.match(t, /signer_warnings/);
     for (const w of ['cannot_receive', 'disposable', 'no_sender_protection', 'dkim_may_be_off', 'google_workspace', 'microsoft_365']) assert.match(t, new RegExp(w));
+  });
+
+  it('#186 — the no_sender_protection description (openapi and llms.txt) counts a parent domain\'s DMARC record', { skip: !openapiExists || !llmsExists ? 'docs missing' : undefined }, () => {
+    const o = readFileSync(join(ROOT, 'frontend', 'public', 'openapi.json'), 'utf-8');
+    const i = o.indexOf('`no_sender_protection`:');
+    assert.ok(i >= 0, 'openapi describes no_sender_protection');
+    assert.match(o.slice(i, i + 400), /parent domain/, 'openapi says a parent domain\'s DMARC record counts');
+    const t = readFileSync(LLMS_TXT, 'utf-8');
+    const j = t.indexOf('has `no_sender_protection`');
+    assert.ok(j >= 0, 'llms.txt describes no_sender_protection');
+    assert.match(t.slice(j, j + 200), /parent domain/, 'llms.txt says a parent domain\'s DMARC record counts');
   });
 
   it('#185 — llms.txt claims no sign-through-the-API call (a signer signs only by forwarding the email)', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
