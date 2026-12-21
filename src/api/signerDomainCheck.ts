@@ -14,7 +14,9 @@
  *    The parent lookups start at once with the rest, and one lookup per name is
  *    shared by every signer domain in the request.
  *  - `dkim_may_be_off` (#176, DD-96): every mail exchanger is Google Workspace's
- *    or Microsoft 365's and that provider's default DKIM key is not published
+ *    or Microsoft 365's (#187: under `mail.protection.outlook.com`,
+ *    `mail.eo.outlook.com` or `mx.microsoft`, in any mix) and that provider's
+ *    default DKIM key is not published
  *    (Google: `google._domainkey`; Microsoft: neither `selector1` nor
  *    `selector2._domainkey`), the setup F-45.1 rejects after the fact. The entry
  *    names the provider. The key lookups start only once the MX answer names a
@@ -171,10 +173,18 @@ const DEFAULT_KEY_NAMES: Record<MailProvider, string[]> = {
 
 const hostUnder = (host: string, suffix: string) => host === suffix || host.endsWith(`.${suffix}`);
 
+/**
+ * #187 — Exchange Online's mail exchanger names, matched on whole name parts (so
+ * `x.usgovcloud-mx.microsoft` is NOT under `mx.microsoft`). The other clouds
+ * (US government, the legacy German cloud, 21Vianet's China cloud) are left out
+ * by F-3.9: the FAQ steps name the commercial portal.
+ */
+const MICROSOFT_365_MX = ['mail.protection.outlook.com', 'mail.eo.outlook.com', 'mx.microsoft'];
+
 function providerOfExchange(exchange: string): MailProvider | null {
   const host = exchange.trim().toLowerCase().replace(/\.$/, '');
   if (hostUnder(host, 'google.com') || hostUnder(host, 'googlemail.com')) return 'google_workspace';
-  if (hostUnder(host, 'mail.protection.outlook.com')) return 'microsoft_365';
+  if (MICROSOFT_365_MX.some((suffix) => hostUnder(host, suffix))) return 'microsoft_365';
   return null;
 }
 

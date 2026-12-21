@@ -611,3 +611,39 @@ describe('#176 F-3.9 email signing may be off (AC-324, AC-325)', () => {
     assert.deepEqual(await checkOneDomainResult('not a domain', deps(fakeResolver({}))), { warnings: [] });
   });
 });
+
+describe('#187 F-3.9 Microsoft 365 by every Exchange Online mail exchanger name (AC-327)', () => {
+  it('every exchanger under mail.eo.outlook.com, no key at either selector → dkim_may_be_off, microsoft_365', async () => {
+    const { entry } = await detailFor('a@northwind.test', mailVia('northwind.test', ['northwind-test.mail.eo.outlook.com']));
+    assert.deepEqual(entry, { email: 'a@northwind.test', warnings: ['dkim_may_be_off'], provider: 'microsoft_365' });
+  });
+  it('every exchanger under mx.microsoft → microsoft_365', async () => {
+    const { entry } = await detailFor('a@dane.test', mailVia('dane.test', ['dane-test.p-v1.mx.microsoft']));
+    assert.equal(entry?.provider, 'microsoft_365');
+  });
+  it('exchangers mixing all three recognized suffixes still count as Microsoft 365', async () => {
+    const { entry } = await detailFor('a@moving.test', mailVia('moving.test', [
+      'moving-test.mail.protection.outlook.com', 'moving-test.mail.eo.outlook.com', 'moving-test.p-v1.mx.microsoft',
+    ]));
+    assert.equal(entry?.provider, 'microsoft_365');
+  });
+  it('a key at selector1 under mail.eo.outlook.com → no warning', async () => {
+    const { entry } = await detailFor('a@signed.test', {
+      ...mailVia('signed.test', ['signed-test.mail.eo.outlook.com']),
+      'resolveTxt selector1._domainkey.signed.test': KEY,
+    });
+    assert.equal(entry, undefined);
+  });
+  it('the left-out clouds give no warning and no key lookup (whole name parts only)', async () => {
+    for (const mx of ['gov-test.mail.protection.office365.us', 'gov-test.usgovcloud-mx.microsoft', 'de-test.mail.protection.outlook.de', 'cn-test.mail.protection.partner.outlook.cn']) {
+      const { entry, r } = await detailFor('a@cloud.test', mailVia('cloud.test', [mx]));
+      assert.equal(entry, undefined, mx);
+      assert.ok(!r.calls.some((c) => c.host.includes('_domainkey')), mx);
+    }
+  });
+  it('a recognized Microsoft exchanger beside a non-Microsoft one → no warning', async () => {
+    const { entry, r } = await detailFor('a@gw.test', mailVia('gw.test', ['gw-test.mail.eo.outlook.com', 'mx1.gateway.example']));
+    assert.equal(entry, undefined);
+    assert.ok(!r.calls.some((c) => c.host.includes('_domainkey')));
+  });
+});
