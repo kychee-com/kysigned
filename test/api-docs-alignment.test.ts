@@ -295,6 +295,27 @@ describe('API Documentation Alignment', () => {
     for (const w of ['cannot_receive', 'disposable', 'no_sender_protection', 'dkim_may_be_off', 'google_workspace', 'microsoft_365']) assert.match(t, new RegExp(w));
   });
 
+  it('#185 — llms.txt claims no sign-through-the-API call (a signer signs only by forwarding the email)', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
+    const t = readFileSync(LLMS_TXT, 'utf-8');
+    assert.ok(!/POST-to-sign/i.test(t), 'there is no POST-to-sign call: the only /v1/sign route is GET .../info');
+    assert.ok(!/POST \/v1\/sign\//.test(t), 'no POST /v1/sign route exists');
+    const comment = readFileSync(join(ROOT, 'src', 'api', 'envelope.ts'), 'utf-8');
+    assert.ok(!/POST-to-sign/i.test(comment), 'the create handler comment must not claim a POST-to-sign call either');
+  });
+
+  it('#185 / F-30.7 — llms.txt documents the tracking token in the auth section and the route table, and never says status_url needs creator auth', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
+    const t = readFileSync(LLMS_TXT, 'utf-8');
+    const a0 = t.indexOf('## Authentication'), a1 = t.indexOf('## Machine payment');
+    assert.ok(a0 >= 0 && a1 > a0, 'the auth section and the heading after it are both found, in order');
+    const auth = t.slice(a0, a1);
+    assert.match(auth, /ktt_/, 'the auth section names the ktt_ tracking token');
+    assert.match(auth, /auth_tracking_scope/, 'the auth section names the 403 auth_tracking_scope refusal');
+    const row = t.split('\n').find((l) => l.startsWith('| `GET /v1/envelope/:id` |'));
+    assert.ok(row, 'the route table has a GET /v1/envelope/:id row');
+    assert.match(row!, /tracking token/i, 'the GET /v1/envelope/:id row says a tracking token is accepted');
+    assert.ok(!/status_url` needs creator auth/.test(t), 'the x402 tracking block does not say status_url needs creator auth');
+  });
+
   it('llms.txt documents ONLY honored auth (bearer keys), never the session-as-Authorization lie', { skip: !llmsExists ? 'llms.txt missing' : undefined }, () => {
     const t = readFileSync(LLMS_TXT, 'utf-8');
     assert.ok(!/pass it as the `Authorization` header/.test(t), 'the old session-as-Authorization instruction must be gone');

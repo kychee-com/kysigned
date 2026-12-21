@@ -901,7 +901,8 @@ export async function handleCreateEnvelope(ctx: ApiContext, req: CreateEnvelopeR
       status_url: `${ctx.baseUrl}/v1/envelope/${result.envelope.id}`,
       verify_url: `${ctx.baseUrl}/verify/${result.envelope.id}`,
       // Per-signer links. `link` is the programmatic signer-token API base (agent-native:
-      // GET /v1/sign/:id/:token/info + the POST-to-sign call) and 404s in a browser by design.
+      // GET /v1/sign/:id/:token/info, read-only; a signer signs only by forwarding the invite email)
+      // and 404s in a browser by design.
       // `review_link` (F-011) is the human, browser-openable page — the SAME URL the invite
       // email embeds — so a creator who copies a link out-of-band gives the signer a working URL.
       signing_links: result.signers.map((s) => ({

@@ -548,7 +548,7 @@ describe('Envelope API — from spec acceptance criteria', () => {
 
       const links = result.body.signing_links!.map((s: any) => s.link);
       assert.equal(new Set(links).size, 2); // All unique
-      // `link` stays the programmatic signer-token API base (GET /v1/sign/:id/:token/info + POST-to-sign).
+      // `link` stays the programmatic signer-token API base (GET /v1/sign/:id/:token/info; signing is by forwarding the email).
       assert.ok(links.every((l: string) => l.includes('/v1/sign/')));
       // F-011: each entry ALSO carries a browser-openable review_link (/review/:id/:token), so a
       // creator who copies a link out-of-band hands the signer a working URL, not the 404-in-browser API base.

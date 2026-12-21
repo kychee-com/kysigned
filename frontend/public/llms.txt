@@ -68,6 +68,12 @@ account, in one of two ways:
   `ksk_…` API key). See "Agent tools (MCP)" below.
 - Signer endpoints (`/v1/sign/:id/:token/info`, `/v1/envelope/:id/:token/pdf`) use the per-signer
   token from the signing-request email, with no account needed.
+- **Tracking token (the observer path): no account at all.** Every create returns
+  `tracking.token` (`ktt_…`). Send it as the `Authorization` header on `GET /v1/envelope/:id` to poll
+  THAT one envelope's status (full signer roster + delivery), read-only, with no key or session. It
+  reads exactly its own envelope (any other id 404s) and every mutating/listing/download route refuses
+  it (`403 { "code": "auth_tracking_scope" }`). Ideal for handing single-envelope tracking to a
+  wallet-only agent or a third party without sharing your API key.
 - **Wallet payment (x402): no account at all.** Where the operator has enabled it (kysigned.com
   has), `POST /v1/x402/envelope` needs NO key and NO session: the payment is the authorization. See
   "Machine payment (x402)" below.
@@ -107,7 +113,9 @@ the banked credit covers it, no new payment.
 
 **Payment receipt.** A successful `201` includes a `payment` block with `payment_id`, `network`,
 `amount_usd_micros`, `asset`, `pay_to`, `settlement_reference` (tx hash) and `settled_at`, so you can
-reconcile the spend with the envelope. A `tracking` block notes that `status_url` needs creator auth.
+reconcile the spend with the envelope. A `tracking` block leads with `token` (`ktt_…`), the
+envelope-observer handle: poll this one envelope's status with it (no account, no key), and sign in to
+`creator_email` (magic link) for the full dashboard.
 
 **Insufficient funds.** If a paid retry returns `402 { "code": "payment_insufficient_funds", ... }`,
 your wallet lacks enough USDC on Base mainnet for the quoted price. Its `next_actions` carries
@@ -184,9 +192,10 @@ The full surface is also machine-readable as OpenAPI 3.1 at `/openapi.json`.
    (`creator_email` + your `idempotency_key`) returns the same create body, token included.
    Each `signing_links[]` entry is `{ email, name, link, review_link }`. `review_link`
    (`/review/:id/:token`) is the human, browser-openable review page you can hand a signer directly.
-   `link` (`/v1/sign/:id/:token`) is the programmatic signer-token API base (`GET .../info` plus the
-   POST-to-sign call); it is not meant to be opened in a browser. Normally signers receive the invite
-   email and use neither.
+   `link` (`/v1/sign/:id/:token`) is the signer-token API base: `GET .../info` answers the signer's
+   review data (name, document, hash). It is read-only and not meant to be opened in a browser; there
+   is no call to sign through the API, since a signer signs only by forwarding the invite email.
+   Normally signers receive the invite email and use neither.
 
    Notes: ≤ 20 signers; each PDF must be ≤ ~3 MB when sent as `pdf_base64` (the create call is invoked
    synchronously on Lambda, whose event payload is capped at 6 MiB; base64-in-JSON plus the gateway's own
@@ -285,7 +294,7 @@ The verifier needs no key and no wallet:
 | `POST /v1/auth/token` | none | Exchange a magic-link (or passkey) for a creator session. |
 | `POST /v1/envelope` | creator | Create an envelope from a PDF + signers; emails each request. |
 | `POST /v1/x402/envelope` | x402 payment | Machine-paid create: pay per envelope with a wallet, no account (operator-dependent). |
-| `GET /v1/envelope/:id` | creator | Envelope status + per-signer state and signed times. |
+| `GET /v1/envelope/:id` | creator OR tracking token | Envelope status + per-signer state and signed times. A `ktt_…` tracking token (from any create result, sent as `Authorization`) reads this one envelope read-only, no account needed. |
 | `POST /v1/envelope/:id/remind` | creator | Remind all pending signers. |
 | `POST /v1/envelope/:id/void` | creator | Cancel an active envelope and notify signers. |
 | `POST /v1/envelope/:id/signers` | creator | Add a recipient (allowed until the envelope is sealed). |
